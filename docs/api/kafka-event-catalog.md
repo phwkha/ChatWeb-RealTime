@@ -64,6 +64,7 @@ This document catalogs all Apache Kafka topics, binary serialization contracts (
     { "name": "reactions", "type": ["null", { "type": "map", "values": "string" }], "default": null },
     { "name": "actionType", "type": ["null", "string"], "default": null },
     { "name": "notificationId", "type": ["null", "long"], "default": null },
+    { "name": "eventId", "type": ["null", "string"], "default": null },
     { "name": "actionBy", "type": ["null", "string"], "default": null }
   ]
 }
@@ -93,12 +94,20 @@ public void listenChatMessages(
 - In the event of transient network hiccups or temporary socket routing delays, the consumer automatically retries up to 5 times with a 200ms fixed backoff before surfacing an error.
 
 ### 4.1b. Consumer-Side Idempotency via `ConsumerDeduplicationService`
-To guard against duplicated message delivery caused by consumer group rebalances or producer retries, consumers (`ChatConsumer`, `FriendConsumer`, `UpdateMessageConsumer`, and `EmailConsumer`) invoke `ConsumerDeduplicationService`:
-- **Redis Dedup Key**: `kafka:dedup:{consumerName}:{eventId}`
-- **TTL Strategy**:
-  - `10 minutes`: Real-time push consumers (`chat_push`, `friend_push`, `message_push_update`).
-  - `24 hours`: Asynchronous email worker (`email`) operating under `AckMode.MANUAL_IMMEDIATE`.
-- **Fault Recovery (`clearOnFailure`)**: If downstream processing encounters an unrecoverable exception, `clearOnFailure()` immediately evicts the Redis deduplication key so that retry attempts or re-deliveries are not prematurely dropped.
+Consumers (`ChatConsumer`, `FriendConsumer`, `UpdateMessageConsumer`, and `EmailConsumer`) use `ConsumerDeduplicationService.executeOnce()` to claim work before processing and record completion only after the side effect succeeds.
+
+- **Redis key**: `kafka:dedup:v2:{consumerName}:{eventId}`. Legacy keys are not trusted as completed work because the old implementation wrote them before processing.
+- **Processing**: `SET NX` stores a unique `PROCESSING:{token}` value with a 30-second lease. Configure the lease with `app.kafka.dedup.processing-ttl`. A dedicated scheduler renews it every one-third of the lease while the action runs. A crashed worker stops renewing, allowing redelivery to acquire the expired claim.
+- **Already processing**: A concurrent delivery throws for retry; it is never acknowledged as completed merely because a processing key exists.
+- **Completion**: A Redis Lua compare-and-set replaces the owning token with `COMPLETED`, then the listener may finish successfully. Email's manual acknowledgement runs after this step, so an offset commit failure retains the completion marker.
+- **Failure**: Token-checked Lua deletion releases only the current owner's claim. Cleanup failure preserves the original processing exception. A stale worker cannot delete or complete a replacement worker's claim.
+- **Completion retention**: 10 minutes for real-time push consumers (`chat_push`, `friend_push`, `message_push_update`); 24 hours for email (`email`). Replays after this retention can execute again.
+- **Chat identity**: `ChatProducer` assigns a UUID `eventId` per new Avro event and preserves it when the same payload is republished. Different edits or reactions on the same message therefore have different identities. The nullable field defaults to `null` for old records; those records are delivered without Redis deduplication rather than incorrectly suppressing valid updates.
+- **Retry window**: Chat, friend, and read-receipt push now use 10 attempts with exponential backoff capped at 30 seconds; email retains 10 attempts spaced 30 seconds apart. Their default retry windows exceed the default processing lease. If changing the lease, keep the retry window long enough for a crashed owner's lease to expire. Retry listeners explicitly use the matching JSON/Avro template and the main topic's partition count.
+
+The guarantee is at-least-once processing with retained completion markers, not exactly-once external delivery. SMTP/WebSocket side effects can repeat after a crash between delivery and recording completion, or after partially completing a multi-recipient action. The existing `NO_DLT` policy still ends processing after retries are exhausted.
+
+Deploy the updated producer and consumers together; avoid running old and new deduplication implementations concurrently in one consumer group. The Avro field is compatible with old/new readers, but the old consumer's `messageId:action` deduplication key still suppresses distinct updates.
 
 ### 4.2. Database Write-Behind Batching & DLT Strategy
 Configured in `KafkaConfig.java` and executed in `DatabaseWriteBehindConsumer.java`:

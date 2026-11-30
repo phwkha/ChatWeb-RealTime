@@ -1,5 +1,9 @@
 package com.web.backend.kafka.consumer;
 
+import static org.mockito.ArgumentMatchers.nullable;
+import java.time.Duration;
+import com.web.backend.exception.custom.MessageProcessingException;
+
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -55,12 +59,21 @@ class ChatConsumerTest {
                 ResourceBundleMessageSource messageSource = mock(ResourceBundleMessageSource.class);
                 lenient().when(messageSource.getMessage(anyString(), any(), any())).thenReturn("Mocked Notification");
                 Translator.setStaticMessageSource(messageSource);
+        lenient().doAnswer(invocation -> {
+            invocation.getArgument(3, ConsumerDeduplicationService.EventAction.class).run();
+            return true;
+        }).when(dedupService).executeOnce(
+                anyString(),
+                nullable(String.class),
+                any(Duration.class),
+                any(ConsumerDeduplicationService.EventAction.class));
         }
 
         @Test
         void testListenChatMessages_CreateAction_RoutesToQueueMessages() throws Exception {
                 ChatMessageAvro message = new ChatMessageAvro();
                 message.setId("msg1");
+                message.setEventId("event-1");
                 message.setSender("userA");
                 message.setRecipient("userB");
                 message.setContent("Hello World");
@@ -85,6 +98,7 @@ class ChatConsumerTest {
         void testListenChatMessages_CreateAction_Typing_RoutesOnlyToRecipient() throws Exception {
                 ChatMessageAvro message = new ChatMessageAvro();
                 message.setId("msg1");
+                message.setEventId("event-1");
                 message.setSender("userA");
                 message.setRecipient("userB");
                 message.setContent("typing");
@@ -110,6 +124,7 @@ class ChatConsumerTest {
         void testListenChatMessages_NullAction_DefaultsToCreateAndRoutesToQueueMessages() throws Exception {
                 ChatMessageAvro message = new ChatMessageAvro();
                 message.setId("msg1");
+                message.setEventId("event-1");
                 message.setSender("userA");
                 message.setRecipient("userB");
                 message.setContent("Hello World");
@@ -134,6 +149,7 @@ class ChatConsumerTest {
         void testListenChatMessages_EditAction_RoutesToQueueNotifications() throws Exception {
                 ChatMessageAvro message = new ChatMessageAvro();
                 message.setId("msg1");
+                message.setEventId("event-1");
                 message.setSender("userA");
                 message.setRecipient("userB");
                 message.setContent("Edited Content");
@@ -163,6 +179,7 @@ class ChatConsumerTest {
         void testListenChatMessages_RevokeAction_RoutesToQueueNotifications() throws Exception {
                 ChatMessageAvro message = new ChatMessageAvro();
                 message.setId("msg1");
+                message.setEventId("event-1");
                 message.setSender("userA");
                 message.setRecipient("userB");
                 message.setContent("");
@@ -191,6 +208,7 @@ class ChatConsumerTest {
         void testListenChatMessages_ReactAction_RoutesToQueueNotifications() throws Exception {
                 ChatMessageAvro message = new ChatMessageAvro();
                 message.setId("msg1");
+                message.setEventId("event-1");
                 message.setSender("userA");
                 message.setRecipient("userB");
                 message.setActionType(ActionType.REACT.name());
@@ -223,6 +241,7 @@ class ChatConsumerTest {
         void testListenChatMessages_NullActionBy_DefaultsToSender() throws Exception {
                 ChatMessageAvro message = new ChatMessageAvro();
                 message.setId("msg1");
+                message.setEventId("event-1");
                 message.setSender("userA");
                 message.setRecipient("userB");
                 message.setContent("Edited Content");
@@ -252,10 +271,11 @@ class ChatConsumerTest {
         void testListenChatMessages_DuplicateMessage_Skipped() throws Exception {
                 ChatMessageAvro message = new ChatMessageAvro();
                 message.setId("msg1");
+                message.setEventId("event-1");
                 message.setActionType(ActionType.CREATE.name());
 
-                when(dedupService.isDuplicate(eq("chat_push"), eq("msg1:CREATE"), any(java.time.Duration.class)))
-                                .thenReturn(true);
+                when(dedupService.executeOnce(eq("chat_push"), eq("event-1"), any(Duration.class), any(ConsumerDeduplicationService.EventAction.class)))
+                                .thenReturn(false);
 
                 chatConsumer.listenChatMessages(message, "conv_key");
 
@@ -263,9 +283,10 @@ class ChatConsumerTest {
         }
 
         @Test
-        void testListenChatMessages_RoutingException_ClearsDedupKey() throws Exception {
+        void testListenChatMessages_RoutingException_PropagatesForRetry() throws Exception {
                 ChatMessageAvro message = new ChatMessageAvro();
                 message.setId("msg1");
+                message.setEventId("event-1");
                 message.setSender("userA");
                 message.setRecipient("userB");
                 message.setActionType(ActionType.CREATE.name());
@@ -280,9 +301,10 @@ class ChatConsumerTest {
                 doThrow(new RuntimeException("Simulated WS error"))
                                 .when(webSocketRoutingService).routeMessage(eq("userB"), eq("/queue/messages"), any());
 
-                assertThrows(com.web.backend.exception.custom.MessageProcessingException.class,
+                assertThrows(MessageProcessingException.class,
                                 () -> chatConsumer.listenChatMessages(message, "conv_key"));
 
-                verify(dedupService).clearOnFailure("chat_push", "msg1:CREATE");
+                verify(dedupService).executeOnce(eq("chat_push"), eq("event-1"),
+                        any(Duration.class), any(ConsumerDeduplicationService.EventAction.class));
         }
 }

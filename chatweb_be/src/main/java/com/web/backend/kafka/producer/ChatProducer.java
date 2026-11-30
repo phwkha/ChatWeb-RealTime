@@ -8,6 +8,7 @@ import org.springframework.kafka.support.SendResult;
 import org.springframework.stereotype.Component;
 
 import java.util.Objects;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
 import com.web.backend.kafka.avro.ChatMessageAvro;
@@ -28,6 +29,9 @@ public class ChatProducer {
     private String systemTopic;
 
     public CompletableFuture<SendResult<String, ChatMessageAvro>> sendChatMessage(ChatMessageAvro messageChat) {
+        if (messageChat.getEventId() == null || messageChat.getEventId().isBlank()) {
+            messageChat.setEventId(UUID.randomUUID().toString());
+        }
         CompletableFuture<SendResult<String, ChatMessageAvro>> future = avroChatKafkaTemplate.send(
                 Objects.requireNonNull(chatTopic),
                 messageChat.getConversationId(),

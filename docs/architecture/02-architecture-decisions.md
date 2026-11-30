@@ -53,7 +53,7 @@ sequenceDiagram
     
     par Stream 1: Fast-Push (<10ms latency)
         Kafka->>FastPush: Consume ChatMessageAvro
-        FastPush->>FastPush: ConsumerDeduplicationService.isDuplicate()
+        FastPush->>FastPush: ConsumerDeduplicationService.executeOnce(eventId, action)
         alt Action is CREATE
             FastPush->>Recipient: Dispatch via WebSocket (/user/queue/messages)
         else Action is EDIT / REVOKE / REACT
@@ -66,7 +66,7 @@ sequenceDiagram
 ```
 
 1. **Fast-Push Stream (`chat-websocket-group`)**:
-   - Single-record consumption configured with `concurrency = 4` and `@RetryableTopic` backoff (5 attempts, 200ms delay).
+   - Single-record consumption configured with `concurrency = 4` and `@RetryableTopic` backoff (10 attempts, starting at 200ms and doubling up to 30 seconds).
    - Resolves target server node and pushes real-time payloads to the recipient over WebSocket (`/user/queue/messages` for new chat messages, `/user/queue/notifications` for edits, revocations, and reactions).
 2. **Write-Behind Stream (`chat-save-group`)**:
    - Batch consumption configured with `concurrency = 2`, polling up to 200 messages per batch with a 500ms max fetch wait.
@@ -144,9 +144,11 @@ Implement end-to-end deduplication across REST, WebSocket, Kafka Consumers, and 
    - MongoDB unique index constraints handle edge cases during Write-Behind batch processing.
    - `DatabaseWriteBehindConsumer` catches `DuplicateKeyException` (code 11000) during unordered bulk operations, safely ignoring duplicates without failing the entire batch.
 4. **Kafka Consumer Deduplication (`ConsumerDeduplicationService`)**:
-   - Consumers (`ChatConsumer`, `FriendConsumer`, `UpdateMessageConsumer`, `EmailConsumer`) invoke `isDuplicate(consumerName, eventId, ttl)` using Redis key `kafka:dedup:{consumer}:{eventId}`.
-   - TTL: 10 minutes for push notifications; 24 hours for email deliveries (`AckMode.MANUAL_IMMEDIATE`).
-   - If an unrecoverable exception occurs downstream, `clearOnFailure()` evicts the key to allow subsequent retries.
+   - Consumers (`ChatConsumer`, `FriendConsumer`, `UpdateMessageConsumer`, `EmailConsumer`) invoke `executeOnce(consumerName, eventId, completedTtl, action)` using Redis key `kafka:dedup:v2:{consumer}:{eventId}`.
+   - A unique token claims a 30-second processing lease, renewed while the action runs. Busy deliveries retry; a crashed owner stops renewing so another delivery can take over after expiry.
+   - Token-checked Lua marks completion only after the action succeeds. Completed markers last 10 minutes for push and 24 hours for email; manual email acknowledgement occurs after completion. Failure releases only the current owner, preserving a replacement worker or a completed marker.
+   - Chat uses a UUID per event, distinct from the message ID, so repeated edits and reactions are not conflated. Old Avro records without an event ID are delivered without Redis deduplication.
+   - Delivery remains at least once: a crash after an external side effect but before recording completion can repeat that side effect.
 
 ---
 

@@ -19,7 +19,7 @@ graph TB
     end
 
     subgraph AppLayer["Application Layer"]
-        Backend["Spring Boot 3.5.x (Java 21 LTS)<br/>- Spring Security 6 (JWT + Google/Facebook OAuth2)<br/>- WebSocket STOMP Broker (/ws)<br/>- Dynamic Rate Limiter (@RateLimit Sliding Window)<br/>- Idempotency Engine (@Idempotent)<br/>- Consumer Deduplication (kafka:dedup:*)<br/>- Distributed Presence Scheduler & Zombie Cleanup<br/>- Notifications & Moderation Services"]
+        Backend["Spring Boot 3.5.x (Java 21 LTS)<br/>- Spring Security 6 (JWT + Google/Facebook OAuth2)<br/>- WebSocket STOMP Broker (/ws)<br/>- Dynamic Rate Limiter (@RateLimit Sliding Window)<br/>- Idempotency Engine (@Idempotent)<br/>- Consumer Deduplication (kafka:dedup:v2:*)<br/>- Distributed Presence Scheduler & Zombie Cleanup<br/>- Notifications & Moderation Services"]
     end
 
     subgraph EventLayer["Event Streaming & Buffer"]
@@ -85,7 +85,7 @@ graph TB
   - **Redis Cuckoo Filter Preflight**: Intercepts authentication and registration requests to test existence in $O(1)$ time in memory prior to querying PostgreSQL.
   - **Sliding Window Rate Limiter**: Method-level rate-limiting via `@RateLimit` backed by custom Redis Lua scripts.
   - **Idempotency Engine**: `@Idempotent` aspect backed by Redis distributed locks and cached `200 OK` response replay, eliminating duplicate execution caused by client network timeouts and retries.
-  - **Consumer Deduplication Engine (`ConsumerDeduplicationService`)**: Enforces exactly-once processing on the consumer side (`kafka:dedup:{consumer}:{eventId}`) across Kafka rebalances and retries.
+  - **Consumer Deduplication Engine (`ConsumerDeduplicationService`)**: Coordinates processing leases and retained completion markers (`kafka:dedup:v2:{consumer}:{eventId}`) across rebalances and retries. Completion is written after successful processing; external delivery remains at least once.
   - **Distributed Presence Debounce & Zombie Session Cleanup**:
     - Queues disconnected sessions into a Redis Sorted Set (`presence:offline_queue`) with a 5-second deadline, suppressing connection flapping during page reloads.
     - Integrates a 60-second client presence heartbeat (`UserHeartbeatScheduler`) and a 3-minute zombie session cleanup (`SessionCleanupScheduler.cleanupZombieSessions`) to gracefully handle unexpected server node crashes where `SessionDisconnectEvent` fails to trigger.

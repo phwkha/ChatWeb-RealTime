@@ -45,15 +45,18 @@ public class FriendConsumer {
     private static final String SYS_MSG_USER_OFFLINE_STRING = "sys.msg.user_offline";
     private static final String EMPTY_STRING = "";
 
-    @RetryableTopic(attempts = "5", backoff = @Backoff(delay = 500), sameIntervalTopicReuseStrategy = SameIntervalTopicReuseStrategy.SINGLE_TOPIC, dltStrategy = DltStrategy.NO_DLT, autoCreateTopics = "true")
+    @RetryableTopic(
+            attempts = "10",
+            backoff = @Backoff(delay = 500, multiplier = 2, maxDelay = 30000),
+            sameIntervalTopicReuseStrategy = SameIntervalTopicReuseStrategy.SINGLE_TOPIC,
+            dltStrategy = DltStrategy.NO_DLT,
+            autoCreateTopics = "true",
+            kafkaTemplate = "kafkaTemplate",
+            numPartitions = "6",
+            replicationFactor = "2")
     @KafkaListener(topics = "${spring.kafka.topic.friend.friend-topic}", groupId = "${spring.kafka.topic.friend.friend-group-id}", containerFactory = "jsonKafkaListenerContainerFactory")
     public void listenFriendNotifications(FriendPayload friendEvent) {
         if (friendEvent == null) {
-            return;
-        }
-
-        if (dedupService.isDuplicate(CONSUMER_NAME, friendEvent.eventId(), DEDUP_TTL)) {
-            log.debug("Skipping duplicate WebSocket dispatch for friendEvent '{}'", friendEvent.eventId());
             return;
         }
 
@@ -65,24 +68,25 @@ public class FriendConsumer {
                 sender, recipient, friendEvent.recipientType(), notificationId);
 
         try {
-            SocketNotificationResponse<?> recipientResp = buildResponse(friendEvent.recipientType(),
-                    friendEvent.senderDisplayName(), notificationId);
-            SocketNotificationResponse<?> senderResp = buildResponse(friendEvent.senderType(),
-                    friendEvent.recipientDisplayName(), null);
+            dedupService.executeOnce(CONSUMER_NAME, friendEvent.eventId(), DEDUP_TTL, () -> {
+                SocketNotificationResponse<?> recipientResp = buildResponse(friendEvent.recipientType(),
+                        friendEvent.senderDisplayName(), notificationId);
+                SocketNotificationResponse<?> senderResp = buildResponse(friendEvent.senderType(),
+                        friendEvent.recipientDisplayName(), null);
 
-            if (recipients != null && !recipients.isEmpty() && recipientResp != null) {
-                for (String r : recipients) {
-                    webSocketRoutingService.routeMessage(r, QUEUE_NOTIFICATIONS_STRING, recipientResp);
+                if (recipients != null && !recipients.isEmpty() && recipientResp != null) {
+                    for (String r : recipients) {
+                        webSocketRoutingService.routeMessage(r, QUEUE_NOTIFICATIONS_STRING, recipientResp);
+                    }
+                } else if (recipient != null && recipientResp != null) {
+                    webSocketRoutingService.routeMessage(recipient, QUEUE_NOTIFICATIONS_STRING, recipientResp);
                 }
-            } else if (recipient != null && recipientResp != null) {
-                webSocketRoutingService.routeMessage(recipient, QUEUE_NOTIFICATIONS_STRING, recipientResp);
-            }
 
-            if (sender != null && senderResp != null) {
-                webSocketRoutingService.routeMessage(sender, QUEUE_NOTIFICATIONS_STRING, senderResp);
-            }
+                if (sender != null && senderResp != null) {
+                    webSocketRoutingService.routeMessage(sender, QUEUE_NOTIFICATIONS_STRING, senderResp);
+                }
+            });
         } catch (Exception e) {
-            dedupService.clearOnFailure(CONSUMER_NAME, friendEvent.eventId());
             log.error("Failed to route WebSocket friend notification: sender='{}', recipient='{}'", sender, recipient,
                     e);
             throw new MessageProcessingException("Failed to process message in FriendConsumer", e);

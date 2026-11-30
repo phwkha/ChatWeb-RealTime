@@ -1,7 +1,16 @@
 package com.web.backend.kafka.consumer;
 
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.when;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.nullable;
+import java.time.Duration;
+import org.junit.jupiter.api.BeforeEach;
+
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -31,6 +40,18 @@ class EmailConsumerTest {
 
     @InjectMocks
     private EmailConsumer emailConsumer;
+
+    @BeforeEach
+    void setUp() {
+        lenient().doAnswer(invocation -> {
+            invocation.getArgument(3, ConsumerDeduplicationService.EventAction.class).run();
+            return true;
+        }).when(dedupService).executeOnce(
+                anyString(),
+                nullable(String.class),
+                any(Duration.class),
+                any(ConsumerDeduplicationService.EventAction.class));
+    }
 
     @Test
     void testConsumeEmailTask_OtpEvent() {
@@ -66,8 +87,8 @@ class EmailConsumerTest {
     @Test
     void testConsumeEmailTask_DuplicateEvent_SkippedAndAcknowledged() {
         EmailPayload payload = EmailPayload.createOtpEvent("user@example.com", "John", "123456");
-        org.mockito.Mockito.when(dedupService.isDuplicate(org.mockito.ArgumentMatchers.eq("email"), org.mockito.ArgumentMatchers.eq(payload.eventId()), org.mockito.ArgumentMatchers.any(java.time.Duration.class)))
-                .thenReturn(true);
+        when(dedupService.executeOnce(eq("email"), eq(payload.eventId()), any(Duration.class), any(ConsumerDeduplicationService.EventAction.class)))
+                .thenReturn(false);
 
         emailConsumer.consumeEmailTask(payload, acknowledgment);
 
@@ -83,7 +104,10 @@ class EmailConsumerTest {
 
         assertThrows(RuntimeException.class, () -> emailConsumer.consumeEmailTask(payload, acknowledgment));
         verify(acknowledgment, never()).acknowledge();
-        verify(dedupService).clearOnFailure("email", payload.eventId());
+        verify(dedupService).executeOnce(eq("email"),
+                eq(payload.eventId()),
+                any(Duration.class),
+                any(ConsumerDeduplicationService.EventAction.class));
     }
 
     @Test
@@ -128,7 +152,4 @@ class EmailConsumerTest {
         assertDoesNotThrow(() -> emailConsumer.consumeEmailTask(payload, null));
     }
 
-    private String any() {
-        return org.mockito.ArgumentMatchers.any();
-    }
 }

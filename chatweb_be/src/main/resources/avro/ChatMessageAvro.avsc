@@ -115,6 +115,11 @@
       "default": null
     },
     {
+      "name": "eventId",
+      "type": ["null", "string"],
+      "default": null
+    },
+    {
       "name": "actionBy",
       "type": ["null", "string"],
       "default": null

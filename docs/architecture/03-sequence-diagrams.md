@@ -54,7 +54,7 @@ sequenceDiagram
 
     par Branch 1: Fast-Push Stream (<10ms latency)
         Kafka->>ChatConsumer: Consume ChatMessageAvro payload
-        ChatConsumer->>ChatConsumer: isDuplicate("chat_push", id + ":" + action, 10m)
+        ChatConsumer->>ChatConsumer: executeOnce("chat_push", eventId, 10m, routeAction)
         ChatConsumer->>WSRouting: routeMessage(recipient, /queue/messages or /queue/notifications)
         WSRouting->>Redis: Lookup target server node at ws:routing:servers:{recipient}
         alt Recipient is on Current Node
@@ -226,7 +226,7 @@ sequenceDiagram
     FriendSvc-->>Alice: 200 OK (Request sent)
 
     Kafka->>FriendConsumer: Consume notification event
-    FriendConsumer->>FriendConsumer: isDuplicate("friend_push", eventId, 10m)
+    FriendConsumer->>FriendConsumer: executeOnce("friend_push", eventId, 10m, routeAction)
     FriendConsumer->>WSRouting: routeMessage("bob", "/queue/notifications", payload)
     WSRouting->>Bob: Deliver STOMP frame to /user/queue/notifications (Unread badge increments)
 

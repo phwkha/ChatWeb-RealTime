@@ -245,7 +245,8 @@ class AuthenticationServiceTest {
 
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
         doNothing().when(valueOperations).set(anyString(), any(), anyLong(), any());
-        doNothing().when(emailKafkaProducer).sendOtpEmailTask(anyString(), anyString(), anyString());
+        when(emailKafkaProducer.sendOtpEmailTask(anyString(), anyString(), anyString()))
+                .thenReturn(java.util.concurrent.CompletableFuture.completedFuture(null));
 
         // Act
         UserResponse response = authenticationService.createUser(request);
