@@ -1,5 +1,7 @@
 import { apiRequest } from './apiClient.js'
 
+const CHAT_MODERATION_PATH = '/api/admin/chat-moderation'
+
 function queryString(values) {
   const query = new URLSearchParams()
   Object.entries(values).forEach(([key, value]) => {
@@ -39,4 +41,6 @@ export const adminApi = {
   getReport: (id) => apiRequest(`/api/admin/reports/${encodeURIComponent(id)}`),
   resolveReport: (id, body) => apiRequest(`/api/admin/reports/${encodeURIComponent(id)}/resolve`, { method: 'PUT', body }),
   deleteReport: (id) => apiRequest(`/api/admin/reports/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  getChatModeration: (signal) => apiRequest(CHAT_MODERATION_PATH, { signal }),
+  updateChatModeration: (enabled) => apiRequest(CHAT_MODERATION_PATH, { method: 'PUT', body: { enabled } }),
 }

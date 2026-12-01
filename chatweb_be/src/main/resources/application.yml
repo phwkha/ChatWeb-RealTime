@@ -17,6 +17,12 @@ spring:
       pool:
         size: 4
 
+app:
+  moderation:
+    base-url: ${MODERATION_BASE_URL:http://localhost:8090}
+    internal-api-key: ${MODERATION_INTERNAL_API_KEY:}
+    read-timeout: ${MODERATION_READ_TIMEOUT:10s}
+
 management:
   endpoints:
     web:

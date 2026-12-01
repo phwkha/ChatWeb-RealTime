@@ -12,6 +12,7 @@ import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.Duration;
@@ -83,6 +84,8 @@ class ChatServiceTest {
     private WebSocketErrorHandler webSocketErrorHandler;
     @Mock
     private RateLimitingService rateLimitingService;
+    @Mock
+    private MessageModerationService moderationService;
 
     @Mock
     private ListOperations<String, Object> listOperations;
@@ -234,6 +237,45 @@ class ChatServiceTest {
         assertThat(chatMessage.isDeleted()).isFalse();
         assertThat(chatMessage.isReacted()).isFalse();
         assertThat(chatMessage.getReactions()).isNull();
+    }
+
+    @Test
+    void publishesOnlyModeratedTextForPrivateMessages() {
+        when(userRepository.findUserStatusByUsername("recipient")).thenReturn(Optional.of(UserStatus.ACTIVE));
+        when(friendService.isFriend("sender", "recipient")).thenReturn(true);
+        ChatMessageRequest request = new ChatMessageRequest();
+        request.setRecipient("recipient");
+        request.setContent("Original text");
+        request.setMessageType(MessageType.CHAT);
+        when(moderationService.moderateText("Original text", request)).thenReturn(Optional.of("Masked text"));
+        ChatMessage mapped = new ChatMessage();
+        mapped.setMessageType(MessageType.CHAT);
+        mapped.setContent(request.getContent());
+        when(messageMapper.toEntity(request)).thenReturn(mapped);
+        when(chatProducer.sendChatMessage(any())).thenReturn(CompletableFuture.completedFuture(null));
+
+        chatService.sendPrivateMessage("sender", request);
+
+        ArgumentCaptor<ChatMessageAvro> event = ArgumentCaptor.forClass(ChatMessageAvro.class);
+        verify(chatProducer).sendChatMessage(event.capture());
+        assertThat(event.getValue().getContent()).isEqualTo("Masked text");
+        assertThat(request.getContent()).isEqualTo("Original text");
+    }
+
+    @Test
+    void blockedPrivateMessagesNeverReachTheCacheOrKafka() {
+        when(userRepository.findUserStatusByUsername("recipient")).thenReturn(Optional.of(UserStatus.ACTIVE));
+        when(friendService.isFriend("sender", "recipient")).thenReturn(true);
+        ChatMessageRequest request = new ChatMessageRequest();
+        request.setRecipient("recipient");
+        request.setContent("Original text");
+        request.setMessageType(MessageType.CHAT);
+        when(moderationService.moderateText("Original text", request))
+                .thenThrow(new InvalidDataException("Blocked", request));
+
+        assertThatThrownBy(() -> chatService.sendPrivateMessage("sender", request))
+                .isInstanceOf(InvalidDataException.class);
+        verifyNoInteractions(redisTemplate, chatProducer, messageMapper);
     }
 
     @Test
@@ -524,6 +566,19 @@ class ChatServiceTest {
         assertThat(saved.getExpiresAt()).isNotNull();
 
         verify(chatProducer).sendSystemMessage(saved);
+    }
+
+    @Test
+    void blockedWorldChatDoesNotSaveOrPublishTheMessage() {
+        UserEntity user = new UserEntity();
+        user.setUsername("sender");
+        WorldChatRequest request = new WorldChatRequest("  Original text  ");
+        when(moderationService.moderateText("Original text", request))
+                .thenThrow(new InvalidDataException("Blocked", request));
+
+        assertThatThrownBy(() -> chatService.sendWorldChatMessage(user, request))
+                .isInstanceOf(InvalidDataException.class);
+        verifyNoInteractions(systemMessageRepository, chatProducer);
     }
 
     @Test

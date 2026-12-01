@@ -32,6 +32,9 @@ import org.springframework.context.annotation.Profile;
 @Slf4j(topic = "DATABASE-SEEDER")
 public class DataSeeder implements CommandLineRunner {
 
+    private static final String ADMIN_MANAGE_CHAT_MODERATION_STRING = "ADMIN_MANAGE_CHAT_MODERATION";
+    private static final String MANAGE_CHAT_MODERATION_DESCRIPTION_STRING = "Bật hoặc tắt kiểm duyệt tin nhắn";
+
     private final UserRepository userRepository;
 
     private final RoleRepository roleRepository;
@@ -91,6 +94,8 @@ public class DataSeeder implements CommandLineRunner {
         PermissionEntity pAdminSendMessage = createPermissionIfNotFound("ADMIN_SEND-MESSAGE", "Gửi tin nhắn hệ thống");
         PermissionEntity pUserSendWorldChat = createPermissionIfNotFound("USER_SEND_WORLD_CHAT",
                 "Gửi tin nhắn chat thế giới");
+        PermissionEntity pManageChatModeration = createPermissionIfNotFound(ADMIN_MANAGE_CHAT_MODERATION_STRING,
+                MANAGE_CHAT_MODERATION_DESCRIPTION_STRING);
 
         // Report moderation permissions
         PermissionEntity pAdminViewReports = createPermissionIfNotFound("ADMIN_VIEW_REPORTS",
@@ -112,7 +117,7 @@ public class DataSeeder implements CommandLineRunner {
                 pAdminDeleteUser, pAdminDeleteUserAddress,
                 pAdminLock, pAdminUnlock, pAdminDeleteAvatar,
                 pRoleViewAll, pRoleViewAllPermission, pRoleAdd, pRoleUpdate, pRoleDelete,
-                pSendEmail, pAdminSendMessage, pUserSendWorldChat,
+                pSendEmail, pAdminSendMessage, pUserSendWorldChat, pManageChatModeration,
                 pAdminViewReports, pAdminResolveReports, pAdminDeleteReports);
 
         if (!userRepository.existsByUsername("admin")) {

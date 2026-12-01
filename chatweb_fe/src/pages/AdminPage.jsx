@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import Brand from "../components/Brand.jsx";
 import ChatIcon from "../components/chat/ChatIcon.jsx";
+import ChatModerationSection from "../components/admin/ChatModerationSection.jsx";
 import { useAuth } from "../context/auth-context.js";
 import { useLanguage } from "../context/language-context.js";
 import { useConfirm } from "../context/ConfirmDialogContext.jsx";
@@ -97,6 +98,12 @@ const NAV_ITEMS = [
     permissions: REPORT_MODERATION_PERMISSIONS,
   },
   {
+    id: "chat-moderation",
+    label: "Kiểm duyệt tin nhắn",
+    icon: "shield",
+    permissions: [PERMISSIONS.ADMIN_MANAGE_CHAT_MODERATION],
+  },
+  {
     id: "roles",
     label: "Role & quyền",
     icon: "settings",
@@ -128,6 +135,10 @@ const SECTION_META = {
   reports: [
     "Báo cáo vi phạm",
     "Kiểm duyệt và xử lý các báo cáo vi phạm từ người dùng.",
+  ],
+  "chat-moderation": [
+    "Kiểm duyệt tin nhắn",
+    "Cài đặt áp dụng cho tin nhắn riêng và chat thế giới.",
   ],
   roles: [
     "Role & phân quyền",
@@ -1107,6 +1118,9 @@ function AdminPage() {
               onPage={changeReportPage}
               onLoad={loadReports}
             />
+          )}
+          {tab === "chat-moderation" && can(PERMISSIONS.ADMIN_MANAGE_CHAT_MODERATION) && (
+            <ChatModerationSection notify={notify} />
           )}
           {tab === "roles" && (
             <RolesSection

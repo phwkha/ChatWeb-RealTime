@@ -58,6 +58,8 @@ vi.mock('../../services/adminApi.js', () => ({
     deleteAvatar: vi.fn().mockResolvedValue({ message: 'Avatar deleted' }),
     sendEmail: vi.fn().mockResolvedValue({ code: 200 }),
     sendEmailToAll: vi.fn().mockResolvedValue({ code: 200 }),
+    getChatModeration: vi.fn(),
+    updateChatModeration: vi.fn(),
   },
 }))
 
@@ -67,11 +69,50 @@ describe('AdminPage Permission-Based UI Rendering', () => {
     confirmRequest.mockReset().mockResolvedValue(true)
     adminApi.sendEmail.mockReset().mockResolvedValue({ code: 200 })
     adminApi.sendEmailToAll.mockReset().mockResolvedValue({ code: 200 })
+    adminApi.getChatModeration.mockReset().mockResolvedValue({ data: { enabled: false } })
+    adminApi.updateChatModeration.mockReset().mockImplementation(async (enabled) => ({ data: { enabled } }))
     vi.mocked(languageContext.useLanguage).mockReturnValue({
       language: 'vi',
       setLanguage: vi.fn(),
       t: (key) => key,
     })
+  })
+
+  function renderModerationAdmin(permissions) {
+    vi.mocked(authContext.useAuth).mockReturnValue({
+      user: { username: 'moderation-admin', permissions },
+      logout: vi.fn(),
+    })
+    render(<MemoryRouter initialEntries={['/admin']}><AdminPage /></MemoryRouter>)
+    return within(screen.getByRole('navigation'))
+  }
+
+  it('reads the saved moderation setting and can enable or disable it', async () => {
+    const nav = renderModerationAdmin(['ADMIN_MANAGE_CHAT_MODERATION'])
+    fireEvent.click(nav.getByRole('button', { name: 'Kiểm duyệt tin nhắn' }))
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Bật kiểm duyệt' }))
+    expect(adminApi.updateChatModeration).toHaveBeenCalledWith(true)
+    fireEvent.click(await screen.findByRole('button', { name: 'Tắt kiểm duyệt' }))
+    expect(adminApi.updateChatModeration).toHaveBeenCalledWith(false)
+    expect(await screen.findByText('Kiểm duyệt đang tắt')).toBeInTheDocument()
+  })
+
+  it('retains the saved state if the update fails', async () => {
+    adminApi.getChatModeration.mockResolvedValueOnce({ data: { enabled: true } })
+    adminApi.updateChatModeration.mockRejectedValueOnce(new Error('Lưu thất bại'))
+    const nav = renderModerationAdmin(['ADMIN_MANAGE_CHAT_MODERATION'])
+    fireEvent.click(nav.getByRole('button', { name: 'Kiểm duyệt tin nhắn' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Tắt kiểm duyệt' }))
+
+    expect(await screen.findByText('Lưu thất bại')).toBeInTheDocument()
+    expect(screen.getByText('Kiểm duyệt đang bật')).toBeInTheDocument()
+  })
+
+  it('hides moderation controls from admins without permission to use them', () => {
+    const nav = renderModerationAdmin(['ADMIN_VIEW_REPORTS'])
+    expect(nav.queryByRole('button', { name: 'Kiểm duyệt tin nhắn' })).not.toBeInTheDocument()
+    expect(adminApi.getChatModeration).not.toHaveBeenCalled()
   })
 
   function openEmailForm() {

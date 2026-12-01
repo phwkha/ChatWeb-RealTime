@@ -64,8 +64,13 @@ export function useMessageActions({ username, connectionState, sendEditMessage, 
     const key = actionKey(recipient, message.id)
     const pending = pendingRef.current.get(key)
     if (!pending || pending.action !== action) return false
-    // Another tab can update the same message. Confirm only the state this request asked for.
-    if (action === 'EDIT' && message.content !== pending.request.newContent) return false
+    if (action === 'EDIT') {
+      // Older backends confirm edits by returning the original text.
+      const matchesEdit = notification.requestId
+        ? notification.requestId === pending.request.requestId
+        : message.content === pending.request.newContent
+      if (!matchesEdit) return false
+    }
     if (action === 'REACT' && (message.reactions?.[username] || null) !== pending.request.reactionType) return false
     if (action === 'REVOKE' && !(message.deleted || message.isDeleted)) return false
     settle(key, null, { data: message, message: notification.message })
@@ -78,6 +83,7 @@ export function useMessageActions({ username, connectionState, sendEditMessage, 
       const key = actionKey(request.recipient, request.messageId)
       const pending = pendingRef.current.get(key)
       if (!pending) return false
+      if (request.requestId && request.requestId !== pending.request.requestId) return false
       if (Object.hasOwn(request, 'newContent') && (pending.action !== 'EDIT' || request.newContent !== pending.request.newContent)) return false
       if (Object.hasOwn(request, 'reactionType') && (pending.action !== 'REACT' || request.reactionType !== pending.request.reactionType)) return false
       if (pending.action === 'EDIT' && !Object.hasOwn(request, 'newContent')) return false

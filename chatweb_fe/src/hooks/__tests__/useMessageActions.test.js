@@ -65,6 +65,20 @@ describe('useMessageActions', () => {
     expect(completion.success).toHaveBeenCalledOnce()
   })
 
+  it('correlates a masked edit and ignores responses from a different edit', async () => {
+    const { result } = setup()
+    const command = request({ newContent: 'edited', requestId: 'edit-1' })
+    const completion = observe(result.current.editMessage(command))
+    const masked = notification('EDIT_MESSAGE', { content: 'e****d' })
+
+    expect(result.current.handleNotification({ ...masked, requestId: 'edit-2' })).toBe(false)
+    expect(result.current.handleError({ request: { ...command, requestId: 'edit-2' } })).toBe(false)
+    await act(async () => result.current.handleNotification({ ...masked, requestId: 'edit-1' }))
+
+    expect(completion.success).toHaveBeenCalledWith({ data: masked.data, message: 'accepted' })
+    expect(completion.failure).not.toHaveBeenCalled()
+  })
+
   it('does not overwrite a pending change on the same message', async () => {
     const { result, props } = setup()
     const first = observe(result.current.editMessage(request({ newContent: 'edited' })))

@@ -151,9 +151,9 @@ New messages and these three actions use `whenCompleteAsync(..., taskExecutor)` 
 Kafka result handling on the existing worker pool. Controllers do not wait for the future.
 These three mutations are WebSocket-only; their former HTTP endpoints have been removed.
 
-| Destination | Request DTO | Required fields | Rate limit per user |
+| Destination | Request DTO | Fields | Rate limit per user |
 | --- | --- | --- | --- |
-| `/app/chat/editMessage` | `EditMessageRequest` | `messageId`, `recipient`, `newContent` | 20/min |
+| `/app/chat/editMessage` | `EditMessageRequest` | `messageId`, `recipient`, `newContent`, optional `requestId` | 20/min |
 | `/app/chat/revokeMessage` | `RevokeMessageRequest` | `messageId`, `recipient` | 20/min |
 | `/app/chat/reactToMessage` | `ReactionRequest` | `messageId`, `recipient`; `reactionType` is nullable | 30/min |
 
@@ -163,7 +163,8 @@ Edit request:
 {
   "messageId": "65e52a8c1f938b29c8e1a123",
   "recipient": "bob_smith",
-  "newContent": "Updated text"
+  "newContent": "Updated text",
+  "requestId": "704d9bc2-a8f0-49ba-b7d7-b97a43767dff"
 }
 ```
 
@@ -196,6 +197,7 @@ and the other participant:
   "type": "EDIT_MESSAGE",
   "relatedUsername": "alice_smith",
   "message": "Message edited",
+  "requestId": "704d9bc2-a8f0-49ba-b7d7-b97a43767dff",
   "data": {
     "id": "65e52a8c1f938b29c8e1a123",
     "sender": "alice_smith",
@@ -238,8 +240,9 @@ mutation calls and no separate success-ACK subscription.
 - `useChatSocket` returning `true` means the frame was published locally. It does not complete the UI action.
 - `useMessageActions` keeps at most one pending action per message and conversation in this browser tab.
   Its promise completes when the consumer update matches the action type, `data.id`, actor
-  (`relatedUsername`), participants, and requested content/reaction/deleted state. Updates from other
-  tabs still update message state, but a different requested state does not complete the pending action.
+  (`relatedUsername`), participants, and the edit's `requestId` or the requested reaction or revocation.
+  The notification carries the saved text, which can contain words masked by moderation. For older edit
+  notifications without `requestId`, the client uses the returned text to match the pending request.
 - The editor and revoke dialog stay pending until confirmation. A scoped rejection leaves the edit draft
   available. Reactions update optimistically; on a definite rejection only the current user's reaction
   is restored, preserving newer content and other users' reactions.

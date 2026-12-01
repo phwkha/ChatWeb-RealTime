@@ -442,7 +442,7 @@ describe('useConversationMessages', () => {
     let saving
     act(() => { saving = result.current.saveMessageEdit(message) })
     expect(editMessage).toHaveBeenCalledWith({
-      messageId: 'msg-1', recipient: 'bob', newContent: 'Edited Hello',
+      messageId: 'msg-1', recipient: 'bob', newContent: 'Edited Hello', requestId: expect.any(String),
     })
     expect(result.current.messageActionPending).toBe(true)
     expect(result.current.editingMessageId).toBe('msg-1')

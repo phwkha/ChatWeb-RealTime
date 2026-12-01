@@ -97,12 +97,18 @@ public class ChatConsumer {
                             ? message.getActionBy()
                             : sender;
                     String otherParticipant = actionPerformer.equals(sender) ? recipient : sender;
+                    String requestId = null;
+                    if (action == ActionType.EDIT) {
+                        requestId = message.getLocalId();
+                        messageResponse.setLocalId(null);
+                    }
 
                     SocketNotificationResponse<ChatMessageResponse> notification = SocketNotificationResponse
                             .<ChatMessageResponse>builder()
                             .type(metadata.type())
                             .relatedUsername(actionPerformer)
                             .message(Translator.tolocale(metadata.messageKey()))
+                            .requestId(requestId)
                             .data(messageResponse)
                             .build();
 

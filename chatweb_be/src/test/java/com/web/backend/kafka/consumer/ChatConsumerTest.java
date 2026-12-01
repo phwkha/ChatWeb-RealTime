@@ -160,6 +160,7 @@ class ChatConsumerTest {
                 message.setContent("Edited Content");
                 message.setActionType(ActionType.EDIT.name());
                 message.setActionBy("userA");
+                message.setLocalId("edit-123");
 
                 ChatMessageResponse response = ChatMessageResponse.builder()
                                 .id("msg1")
@@ -167,6 +168,7 @@ class ChatConsumerTest {
                                 .recipient("userB")
                                 .content("Edited Content")
                                 .isEdited(true)
+                                .localId("edit-123")
                                 .build();
 
                 when(messageMapper.avroToResponse(message)).thenReturn(response);
@@ -179,7 +181,9 @@ class ChatConsumerTest {
                                                 && "userA".equals(notif.getRelatedUsername())));
                 verify(webSocketRoutingService).routeMessage(eq("userA"), eq("/queue/notifications"),
                                 argThat((SocketNotificationResponse<?> notif) -> notif.getId() == null
-                                                && notif.getNotificationId() == null));
+                                                && notif.getNotificationId() == null
+                                                && "edit-123".equals(notif.getRequestId())
+                                                && ((ChatMessageResponse) notif.getData()).getLocalId() == null));
         }
 
         @Test

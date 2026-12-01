@@ -86,14 +86,12 @@ describe('authorization service', () => {
 
   // New test suites for Milestone 1
   describe('PERMISSIONS constants', () => {
-    it('defines frozen permission objects and ADMIN_CONSOLE_PERMISSIONS with all 22 ADMIN_ permissions', () => {
+    it('defines frozen permission objects and unique ADMIN_ permissions', () => {
       expect(Object.isFrozen(PERMISSIONS)).toBe(true)
       expect(Object.isFrozen(SYSTEM_ROLES)).toBe(true)
       expect(Object.isFrozen(ADMIN_CONSOLE_PERMISSIONS)).toBe(true)
-      expect(ADMIN_CONSOLE_PERMISSIONS).toHaveLength(22)
-      ADMIN_CONSOLE_PERMISSIONS.forEach((perm) => {
-        expect(perm.startsWith('ADMIN_')).toBe(true)
-      })
+      const adminPermissions = Object.values(PERMISSIONS).filter((permission) => permission.startsWith('ADMIN_'))
+      expect(ADMIN_CONSOLE_PERMISSIONS).toEqual([...new Set(adminPermissions)])
     })
 
     it('contains specific hyphenated ADMIN_SEND-MESSAGE', () => {
@@ -124,6 +122,7 @@ describe('authorization service', () => {
         'ADMIN_VIEW_REPORTS',
         'ADMIN_RESOLVE_REPORTS',
         'ADMIN_DELETE_REPORTS',
+        'ADMIN_MANAGE_CHAT_MODERATION',
       ]
       expectedAdminPerms.forEach((perm) => {
         expect(Object.values(PERMISSIONS)).toContain(perm)

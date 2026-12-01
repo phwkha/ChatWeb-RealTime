@@ -19,6 +19,7 @@ public class SocketNotificationResponse<T> {
     private NotificationsType type;
     private String relatedUsername;
     private String message;
+    private String requestId;
     private T data;
 
     public static <T> SocketNotificationResponse<T> notificationData(Long id, NotificationsType type,

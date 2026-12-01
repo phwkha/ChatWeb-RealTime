@@ -96,6 +96,29 @@ All primary services (`cw_backend`, `cw_frontend`, `nginx_lb`, `cw_postgres`, `c
 | **Grafana** *(optional)* | `http://localhost/grafana/` | Run with `--profile monitoring` |
 | **Kibana** *(optional)* | `http://localhost/kibana` | Run with `--profile monitoring` |
 
+### Optional AI message moderation
+
+Build the [chat-ai service](https://github.com/TRINHKHANGITER/chat-ai) from its `checkservice` directory, or set `MODERATION_IMAGE` in the ChatWeb root `.env` to your published image tag.
+
+```bash
+docker build -t chatweb-moderation:local /path/to/chat-ai/checkservice
+```
+
+Set `MODERATION_OPENAI_API_KEY` and a random `MODERATION_INTERNAL_API_KEY` in `.env`. The moderation container gets the OpenAI key, and both backends get the internal key. Set `MODERATION_OPENAI_RESPONSES_MODEL` if your OpenAI project uses a different model. ChatWeb connects to `http://cw_moderation:8090` on the Compose network.
+
+Deploy the updated ChatWeb frontend and backend together. To build the backend image locally and run the stack with it, use the following commands from the ChatWeb root.
+
+```bash
+(cd chatweb_be && ./mvnw compile jib:dockerBuild -Djib.to.image=chatweb-backend:local)
+CHATWEB_BACKEND_IMAGE=chatweb-backend:local docker compose --profile moderation up -d --build
+```
+
+With a published ChatWeb backend image, set `CHATWEB_BACKEND_IMAGE` to its tag and run `docker compose --profile moderation up -d --build`. For a backend using the `prod` Spring profile, apply [the PostgreSQL schema change](chatweb_be/schema/chat-moderation-setting.sql) before starting it. The default Compose backend creates the table through Hibernate.
+
+Open **Admin Console → Kiểm duyệt tin nhắn** and turn it on. The setting defaults to off and is shared through PostgreSQL. The built-in `ADMIN` role gets the `ADMIN_MANAGE_CHAT_MODERATION` permission during seeding.
+
+The backend checks private text, attachment captions, world chat, and edits before publishing. `ALLOW` keeps the original text and `WARNING` sends the service's replacement text. `HIDE`, `BLOCK`, and `REVIEW` stop publication. Timeouts and service errors stop the pending operation and let the sender retry.
+
 ---
 
 ## 📖 Technical Documentation

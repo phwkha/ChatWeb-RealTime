@@ -63,6 +63,7 @@ class ChatWebSocketMutationTest {
     @Mock private ChatProducer chatProducer;
     @Mock private WebSocketErrorHandler webSocketErrorHandler;
     @Mock private RateLimitingService rateLimitingService;
+    @Mock private MessageModerationService moderationService;
     @Mock private HashOperations<String, Object, Object> hashOperations;
     @Mock private ValueOperations<String, Object> valueOperations;
     @InjectMocks private ChatServiceImpl service;
@@ -182,6 +183,32 @@ class ChatWebSocketMutationTest {
                 .isThrownBy(() -> submit(ActionType.REVOKE))
                 .satisfies(ex -> assertThat(ex.getRequestData()).isSameAs(revoke));
         verifyNoInteractions(chatProducer, webSocketErrorHandler);
+    }
+
+    @Test
+    void publishesCheckedEditWithTheOriginalRequestId() {
+        edit.setRequestId("edit-123");
+        when(moderationService.moderateText("edited", edit)).thenReturn(Optional.of("masked"));
+
+        service.editMessage("alice", edit);
+
+        ChatMessageAvro event = lastPublishedMessage();
+        assertThat(event.getContent()).isEqualTo("masked");
+        assertThat(event.getLocalId()).isEqualTo("edit-123");
+        assertThat(original.getContent()).isEqualTo("original");
+    }
+
+    @Test
+    void revocationDuringModerationPreventsTheEdit() {
+        when(moderationService.moderateText("edited", edit)).thenAnswer(invocation -> {
+            original.setDeleted(true);
+            return Optional.of("masked");
+        });
+
+        assertThatExceptionOfType(InvalidDataException.class)
+                .isThrownBy(() -> service.editMessage("alice", edit));
+        verifyNoInteractions(chatProducer);
+        verify(hashOperations, never()).put(any(), any(), any());
     }
 
     @Test

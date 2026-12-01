@@ -90,12 +90,16 @@ describe('message mutation WebSocket integration', () => {
     let operation
     let expected
     let type
+    let requestId
     if (action === 'EDIT') {
       act(() => result.current.beginMessageEdit(message))
       act(() => result.current.setEditingMessageContent('edited'))
       act(() => { operation = result.current.saveMessageEdit(message) })
-      expect(sends.sendEditMessage).toHaveBeenCalledWith({ messageId: 'message-1', recipient: 'bob', newContent: 'edited' })
-      expected = { ...original, content: 'edited', edited: true }
+      expect(sends.sendEditMessage).toHaveBeenCalledWith({
+        messageId: 'message-1', recipient: 'bob', newContent: 'edited', requestId: expect.any(String),
+      })
+      requestId = sends.sendEditMessage.mock.calls[0][0].requestId
+      expected = { ...original, content: 'e****d', edited: true }
       type = 'EDIT_MESSAGE'
     } else if (action === 'REVOKE') {
       act(() => result.current.setRevokeTargetMessage(message))
@@ -115,7 +119,7 @@ describe('message mutation WebSocket integration', () => {
     else expect(result.current.messageActionPending).toBe(true)
 
     await act(async () => {
-      await callbacks.onNotification(update(type, expected))
+      await callbacks.onNotification({ ...update(type, expected), requestId })
       await operation
     })
 

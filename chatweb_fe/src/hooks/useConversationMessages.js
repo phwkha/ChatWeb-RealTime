@@ -785,7 +785,7 @@ export function useConversationMessages({
     setMessageActionPending(true)
     const recipient = selectedUser.username
     try {
-      const response = await editMessage({ messageId: message.id, recipient, newContent })
+      const response = await editMessage({ messageId: message.id, recipient, newContent, requestId: generateUUID() })
       if (selectedRef.current?.username === recipient) {
         setEditingMessageId(null)
         setEditingMessageContent('')

@@ -55,6 +55,7 @@ import com.web.backend.repository.SystemMessageRepository;
 import com.web.backend.repository.UserRepository;
 import com.web.backend.service.ChatService;
 import com.web.backend.service.FriendService;
+import com.web.backend.service.MessageModerationService;
 import com.web.backend.service.RateLimitingService;
 
 import lombok.RequiredArgsConstructor;
@@ -76,6 +77,7 @@ public class ChatServiceImpl implements ChatService {
     private final ChatProducer chatProducer;
     private final WebSocketErrorHandler webSocketErrorHandler;
     private final RateLimitingService rateLimitingService;
+    private final MessageModerationService moderationService;
 
     @Resource(name = "taskExecutor")
     private Executor taskExecutor;
@@ -149,13 +151,15 @@ public class ChatServiceImpl implements ChatService {
             throw new InvalidDataException("User and request cannot be null");
         }
         checkWorldChatRateLimit(user.getUsername());
+        String content = request.getContent().trim();
+        String checkedContent = moderationService.moderateText(content, request).orElse(content);
 
         SystemMessage worldMsg = new SystemMessage();
         worldMsg.setSender(user.getUsername());
         worldMsg.setType(SystemMessageType.WORLD_CHAT);
         worldMsg.setTimestamp(Instant.now());
         worldMsg.setExpiresAt(Instant.now().plus(DEFAULT_WORLD_CHAT_TTL_HOURS, ChronoUnit.HOURS));
-        worldMsg.setContent(request.getContent().trim());
+        worldMsg.setContent(checkedContent);
 
         try {
             systemMessageRepository.save(worldMsg);
@@ -178,8 +182,12 @@ public class ChatServiceImpl implements ChatService {
         }
 
         validatePrivateMessageRequest(sender, request);
+        Optional<String> checkedContent = request.getMessageType() == MessageType.CHAT
+                ? moderationService.moderateText(request.getContent(), request)
+                : Optional.empty();
         String convId = generateConversationId(sender, request.getRecipient());
         ChatMessage chatMsg = buildChatMessage(sender, request, convId);
+        checkedContent.ifPresent(chatMsg::setContent);
         publishChatMessage(chatMsg, convId, sender, request);
     }
 
@@ -187,7 +195,24 @@ public class ChatServiceImpl implements ChatService {
     public void editMessage(String senderUsername, EditMessageRequest request) {
         checkMessageActionRateLimit(senderUsername, ActionType.EDIT);
         String convId = generateConversationId(senderUsername, request.getRecipient());
+        ChatMessage msg = getEditableMessage(senderUsername, convId, request);
 
+        Optional<String> checkedContent = moderationService.moderateText(request.getNewContent(), request);
+        if (checkedContent.isPresent()) {
+            // A remote check can finish after another session revoked the message.
+            msg = getEditableMessage(senderUsername, convId, request);
+        }
+
+        msg = copyMessage(msg);
+        msg.setContent(checkedContent.orElse(request.getNewContent()));
+        msg.setEdited(true);
+        msg.setStatus(resolveCurrentStatus(msg));
+
+        putMessageIfCached(convId, msg);
+        publishMessageUpdate(msg, ActionType.EDIT, senderUsername, request);
+    }
+
+    private ChatMessage getEditableMessage(String senderUsername, String convId, EditMessageRequest request) {
         ChatMessage msg = getMessageFromDbOrRedis(request.getMessageId(), convId, request);
 
         if (!msg.getSender().equals(senderUsername) || !convId.equals(msg.getConversationId())) {
@@ -201,15 +226,7 @@ public class ChatServiceImpl implements ChatService {
         if (msg.isDeleted()) {
             throw new InvalidDataException(Translator.tolocale(ERROR_MSG_EDIT_DELETED_STRING), request);
         }
-
-        msg = copyMessage(msg);
-        msg.setContent(request.getNewContent());
-        msg.setEdited(true);
-        msg.setStatus(resolveCurrentStatus(msg));
-
-        putMessageIfCached(convId, msg);
-
-        publishMessageUpdate(msg, ActionType.EDIT, senderUsername, request);
+        return msg;
     }
 
     @Override
@@ -314,6 +331,10 @@ public class ChatServiceImpl implements ChatService {
             ChatMessageAvro payload = messageMapper.toAvro(message);
             payload.setActionType(action.name());
             payload.setActionBy(actor);
+            if (request instanceof EditMessageRequest editRequest) {
+                // Use the existing client correlation field on edit events.
+                payload.setLocalId(editRequest.getRequestId());
+            }
             payload.setIsEdited(message.isEdited());
             payload.setIsDeleted(message.isDeleted());
             payload.setIsReacted(message.isReacted());

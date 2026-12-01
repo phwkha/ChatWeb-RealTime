@@ -284,9 +284,23 @@ services:
     networks:
       - default
 
+  cw_moderation:
+    profiles: ["moderation"]
+    image: ${MODERATION_IMAGE:-chatweb-moderation:local}
+    restart: unless-stopped
+    expose:
+      - "8090"
+    environment:
+      SERVER_PORT: "8090"
+      OPENAI_API_KEY: ${MODERATION_OPENAI_API_KEY:-}
+      OPENAI_RESPONSES_MODEL: ${MODERATION_OPENAI_RESPONSES_MODEL:-gpt-5.6-luna}
+      INTERNAL_API_KEY: ${MODERATION_INTERNAL_API_KEY:-}
+    networks:
+      - default
+
   # --- SPRING BOOT BACKEND ---
   cw_backend:
-    image: ${DOCKER_USERNAME}/chatweb-backend:latest
+    image: ${CHATWEB_BACKEND_IMAGE:-${DOCKER_USERNAME}/chatweb-backend:latest}
     expose:
       - "8443"
     environment:
@@ -321,6 +335,10 @@ services:
       CLOUDINARY_NAME: ${CLOUDINARY_NAME}
       CLOUDINARY_API_KEY: ${CLOUDINARY_API_KEY}
       CLOUDINARY_API_SECRET: ${CLOUDINARY_API_SECRET}
+
+      MODERATION_BASE_URL: ${MODERATION_BASE_URL:-http://cw_moderation:8090}
+      MODERATION_INTERNAL_API_KEY: ${MODERATION_INTERNAL_API_KEY:-}
+      MODERATION_READ_TIMEOUT: ${MODERATION_READ_TIMEOUT:-10s}
 
       KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS}
       SCHEMA_REGISTRY_URL: ${SCHEMA_REGISTRY_URL}

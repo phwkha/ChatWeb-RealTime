@@ -249,7 +249,12 @@ class DataSeederTest {
                 "ADMIN_ROLE_DELETE",
                 "ADMIN_SEND_EMAIL",
                 "USER_SEND_WORLD_CHAT",
-                "ADMIN_SEND-MESSAGE");
+                "ADMIN_SEND-MESSAGE",
+                "ADMIN_MANAGE_CHAT_MODERATION");
+
+        verify(roleRepository, org.mockito.Mockito.atLeastOnce()).save(org.mockito.ArgumentMatchers.argThat(
+                role -> "ADMIN".equals(role.getName()) && role.getPermissions().stream()
+                        .anyMatch(permission -> "ADMIN_MANAGE_CHAT_MODERATION".equals(permission.getName()))));
 
         // Verify that only USER_SEND_WORLD_CHAT starts with USER_
         List<String> userPermissions = createdPermissions.stream()
