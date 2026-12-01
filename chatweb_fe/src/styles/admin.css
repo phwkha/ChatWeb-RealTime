@@ -95,11 +95,11 @@ body:has(.admin-shell), body:has(.admin-denied) { margin: 0; background: var(--a
 
 .admin-section-toolbar { display: flex; align-items: flex-start; justify-content: space-between; gap: 13px; }
 .admin-filter-form { display: flex; min-width: 0; flex: 1; flex-wrap: wrap; gap: 8px; }
-.admin-filter-form input, .admin-filter-form select, .admin-table-summary select, .admin-form input, .admin-form select, .admin-form textarea { min-height: 40px; padding: 9px 11px; border: 1px solid var(--admin-line); border-radius: 9px; outline: 0; background: white; color: var(--admin-text); font-size: 9px; }
+.admin-filter-form input, .admin-filter-form select, .admin-table-summary select, .admin-form input:not([type="checkbox"]):not([type="radio"]), .admin-form select, .admin-form textarea { min-height: 40px; padding: 9px 11px; border: 1px solid var(--admin-line); border-radius: 9px; outline: 0; background: white; color: var(--admin-text); font-size: 9px; }
 .admin-filter-form select { min-width: 125px; }
 .admin-search { display: flex; min-width: 240px; height: 40px; padding-left: 11px; align-items: center; gap: 8px; border: 1px solid var(--admin-line); border-radius: 9px; background: white; color: #8a96a7; flex: 1; }
 .admin-search input { min-width: 0; height: 100%; padding: 0; border: 0; background: transparent; flex: 1; }
-.admin-filter-form input:focus, .admin-filter-form select:focus, .admin-form input:focus, .admin-form select:focus, .admin-form textarea:focus { border-color: #7da1f0; box-shadow: 0 0 0 3px rgba(39,100,231,.09); }
+.admin-filter-form input:focus, .admin-filter-form select:focus, .admin-form input:not([type="checkbox"]):not([type="radio"]):focus, .admin-form select:focus, .admin-form textarea:focus { border-color: #7da1f0; box-shadow: 0 0 0 3px rgba(39,100,231,.09); }
 .admin-filter-form > button, .admin-primary-button { display: inline-flex; min-height: 40px; padding: 0 14px; align-items: center; justify-content: center; gap: 7px; border: 0; border-radius: 9px; background: var(--admin-accent); color: white; cursor: pointer; font-size: 9px; font-weight: 800; box-shadow: 0 8px 18px rgba(39,100,231,.18); }
 .admin-primary-button:hover, .admin-filter-form > button:hover { background: #1854ca; }
 .admin-primary-button:disabled { opacity: .55; cursor: not-allowed; }
@@ -166,16 +166,20 @@ body:has(.admin-shell), body:has(.admin-denied) { margin: 0; background: var(--a
 .admin-role-type-tag.is-user-type { background: #eaf8f4; color: #1e7e6f; border: 1px solid #c0eade; }
 .admin-role-type-tag.is-admin-type { background: #f3edff; color: #6b3bb8; border: 1px solid #decbfb; }
 
-.admin-role-type-fieldset { border: 1px solid var(--admin-line); border-radius: 10px; padding: 12px 14px; margin: 4px 0; }
-.admin-role-type-fieldset legend { font-size: 8px; font-weight: 800; color: #52637a; padding: 0 6px; }
+.admin-role-type-fieldset { border: 1px solid var(--admin-line); border-radius: 11px; padding: 13px; margin: 3px 0 0; }
+.admin-role-type-fieldset legend { font-size: 8px; font-weight: 800; color: #6f7e91; padding: 0 6px; }
 .admin-role-type-selector { display: grid; gap: 8px; }
-.admin-role-type-option { display: flex; align-items: flex-start; gap: 10px; padding: 9px 12px; border: 1px solid var(--admin-line); border-radius: 8px; cursor: pointer; transition: all .15s ease; background: #fff; }
-.admin-role-type-option.is-active { border-color: var(--admin-accent); background: #f5f2ff; }
+.admin-role-type-option { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 1px solid var(--admin-line); border-radius: 9px; cursor: pointer; transition: border-color .15s ease, background-color .15s ease, box-shadow .15s ease; background: #fff; }
+.admin-role-type-option:not(.is-disabled):not(.is-active):hover { border-color: #c3d2e6; background: #f9fbfe; }
+.admin-role-type-option.is-active { border-color: var(--admin-accent); background: #f2f6ff; box-shadow: 0 0 0 1px rgba(39, 100, 231, .08); }
 .admin-role-type-option.is-disabled { opacity: .55; cursor: not-allowed; }
-.admin-role-type-option input { margin-top: 3px; cursor: pointer; }
-.admin-role-type-option div strong { display: block; font-size: 9.5px; color: #1f2d3d; }
-.admin-role-type-option div small { display: block; font-size: 8px; color: #708096; margin-top: 2px; line-height: 1.4; }
-.admin-role-type-hint { display: flex; align-items: center; gap: 6px; margin: 8px 0 0; padding: 7px 10px; border-radius: 6px; background: #fff8e6; color: #92580a; font-size: 7.5px; font-weight: 600; border: 1px solid #f9df9e; }
+.admin-role-type-option input[type="radio"] { width: 14px; height: 14px; min-height: 14px; flex: 0 0 auto; margin: 0; padding: 0; border: 0; background: transparent; accent-color: var(--admin-accent); cursor: pointer; }
+.admin-role-type-option.is-disabled input[type="radio"] { cursor: not-allowed; }
+.admin-role-type-option > div { min-width: 0; flex: 1; }
+.admin-role-type-option div strong { display: block; font-size: 9.5px; line-height: 1.35; color: var(--admin-text); }
+.admin-role-type-option div small { display: block; font-size: 8px; color: #708096; margin-top: 3px; line-height: 1.45; }
+.admin-role-type-hint { display: flex; align-items: flex-start; gap: 7px; margin: 9px 0 0; padding: 8px 10px; border-radius: 8px; background: #fff8e6; color: #92580a; font-size: 7.5px; line-height: 1.45; font-weight: 600; border: 1px solid #f9df9e; }
+.admin-role-type-hint svg { flex: 0 0 auto; margin-top: 1px; }
 .admin-role-type-hint strong { font-weight: 800; }
 
 .admin-form { display: grid; padding: 25px; gap: 15px; }
@@ -183,14 +187,15 @@ body:has(.admin-shell), body:has(.admin-denied) { margin: 0; background: var(--a
 .admin-form header h2 { margin: 6px 0 5px; font-size: 19px; letter-spacing: -.5px; }
 .admin-form header p { margin: 0; color: var(--admin-muted); font-size: 9px; line-height: 1.6; }
 .admin-form > label, .admin-form-grid > label { display: grid; gap: 6px; color: #58687e; font-size: 8px; font-weight: 800; }
-.admin-form input, .admin-form select, .admin-form textarea { width: 100%; color: var(--admin-text); resize: vertical; font-weight: 500; }
+.admin-form input:not([type="checkbox"]):not([type="radio"]), .admin-form select, .admin-form textarea { width: 100%; color: var(--admin-text); resize: vertical; font-weight: 500; }
+:where(.admin-form) input[type="checkbox"], :where(.admin-form) input[type="radio"] { width: 15px; height: 15px; flex: 0 0 auto; margin: 0; accent-color: var(--admin-accent); cursor: pointer; }
 .admin-form fieldset { min-width: 0; margin: 3px 0 0; padding: 13px; border: 1px solid var(--admin-line); border-radius: 11px; }
 .admin-form fieldset legend { padding: 0 6px; color: #6f7e91; font-size: 8px; font-weight: 800; }
 .admin-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .admin-form-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .admin-permission-grid { display: grid; max-height: 330px; padding-right: 3px; overflow-y: auto; grid-template-columns: 1fr; gap: 6px; }
 .admin-permission-grid label { display: flex; padding: 9px; align-items: flex-start; gap: 8px; border-radius: 8px; background: #f7f9fc; cursor: pointer; }
-.admin-permission-grid input { width: 14px; min-height: 14px; margin: 1px 0 0; accent-color: var(--admin-accent); }
+.admin-permission-grid input { width: 14px; height: 14px; min-height: 14px; flex: 0 0 auto; margin: 1px 0 0; accent-color: var(--admin-accent); }
 .admin-permission-grid label > span { min-width: 0; }
 .admin-permission-grid strong, .admin-permission-grid small { display: block; overflow: hidden; text-overflow: ellipsis; }
 .admin-permission-grid strong { font-size: 7px; }
