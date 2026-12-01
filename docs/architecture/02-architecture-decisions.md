@@ -73,8 +73,9 @@ sequenceDiagram
 2. **Write-Behind Stream (`chat-save-group`)**:
    - Batch consumption configured with `concurrency = 2`, polling up to 200 messages per batch with a 500ms max fetch wait.
    - Executes non-blocking unordered bulk operations into MongoDB: `bulkOps.insert()` for `CREATE`, and `bulkOps.upsert()` for `EDIT`, `REVOKE`, and `REACT`.
-   - On `BulkOperationException`, `retryBulkFailuresIndividually()` ignores duplicate key code 11000 and retries only the failed records individually without re-executing already committed elements.
-   - Persistent failures are forwarded to Dead Letter Topic `chat-messages-save-dlt` and retried via `handleDltPersistence` (`FixedBackOff(5000L, 5L)`).
+   - On `BulkOperationException`, indexed failed records are retried individually; duplicate creates are ignored. An unsuccessful individual retry propagates to Kafka rather than acknowledging a partial failure, so container retries can redeliver the batch.
+   - Persistent failures move to `chat-messages-save-dlt`. Connectivity/transient database failures retry every five seconds until recovery; other failures receive bounded retries and move to `chat-messages-save-parking` for manual inspection/replay. Both topic transfers require a successful Kafka send result.
+   - Both recovery topics retain events until explicit cleanup. Metrics and Prometheus rules expose failed persistence, failed transfers, parked records, and consumer lag. See the [recovery policy](../api/kafka-event-catalog.md#42-database-write-behind-batching--dlt-strategy).
 
 ### Trade-offs
 - **Advantages**: Sub-10ms delivery to online users; MongoDB is insulated from traffic spikes by Kafka's durable disk-backed buffer; bulk database writes minimize network round trips and indexing overhead.

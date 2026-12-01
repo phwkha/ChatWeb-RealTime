@@ -1,0 +1,33 @@
+groups:
+  - name: chat-persistence
+    rules:
+      - alert: ChatPersistenceRecoveryPublishFailed
+        expr: sum(increase(chat_persistence_recovery_failures_total[5m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: Chat persistence could not transfer an event to its recovery topic
+          description: Inspect Kafka availability and recovery logs. The source record remains pending.
+      - alert: ChatPersistenceEventParked
+        expr: sum(increase(chat_persistence_recoveries_total{stage="dlt"}[5m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: Chat events require manual persistence recovery
+          description: Inspect chat-messages-save-parking and its exception headers before replaying events.
+      - alert: ChatPersistenceRepeatedFailures
+        expr: sum(increase(chat_persistence_delivery_failures_total[5m])) > 20
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: Chat persistence keeps failing
+          description: Inspect MongoDB availability, consumer logs, and Kafka consumer lag.
+      - alert: ChatPersistenceConsumerLag
+        expr: max(kafka_consumer_fetch_manager_records_lag_max{persistence_stage=~"batch|dlt"}) > 100
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Chat persistence consumer lag remains elevated
+          description: MongoDB persistence is falling behind. Check the batch and DLT consumer groups.

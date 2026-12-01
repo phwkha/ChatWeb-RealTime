@@ -96,7 +96,7 @@ graph TB
 - **Asynchronous Dual-Consumer Separation**:
   - **Fast-Push Consumer Group** (`chat-websocket-group`): Transports the full message lifecycle (`CREATE`, `EDIT`, `REVOKE`, `REACT`) to both chat participants over WebSocket. The frontend uses the actor's matching update to complete a mutation, independently of MongoDB persistence.
   - **Write-Behind Batch Consumer Group** (`chat-save-group`): Batches inserts (`CREATE`) and upserts (`EDIT`, `REVOKE`, `REACT`) for bulk persistence into MongoDB, shielding the primary database from write spikes.
-  - **Dead Letter Topic (DLT)** (`chat-messages-save-dlt`): Isolates persistence failures for container-level retry (`FixedBackOff(5000L, 5L)`) and recovery without blocking event flow.
+  - **Dead Letter Topic (DLT)** (`chat-messages-save-dlt`): Retries transient MongoDB failures every five seconds until recovery. Other failures move to `chat-messages-save-parking` after bounded retries for manual inspection. Both topics retain records until explicit cleanup; persistence recovery runs independently of realtime delivery.
 
 ### 2.5. Polyglot Persistence Tier
 ChatWeb employs specialized data stores matched to specific storage characteristics:

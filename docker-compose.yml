@@ -231,6 +231,7 @@ services:
       - "127.0.0.1:9090:9090"
     volumes:
       - ./chatweb_be/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+      - ./chatweb_be/prometheus/chat-persistence-alerts.yml:/etc/prometheus/chat-persistence-alerts.yml:ro
       - prometheus_data:/prometheus
     networks:
       - default

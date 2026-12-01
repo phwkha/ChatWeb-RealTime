@@ -24,6 +24,7 @@ This document catalogs all Apache Kafka topics, binary serialization contracts (
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **`chat-messages`** | 12 | 2 | **Apache Avro** (`ChatMessageAvro`) | 1. `chat-websocket-group`<br/>2. `chat-save-group` | 4 (Realtime)<br/>2 (Batch Save) | Core chat stream: Transports full message lifecycle (`CREATE`, `EDIT`, `REVOKE`, `REACT`) for sub-10ms WebSocket push and batch Write-Behind persistence into MongoDB. |
 | **`chat-messages-save-dlt`**| 12 | 2 | **Apache Avro** (`ChatMessageAvro`) | `chat-save-group-dlt` | 2 | Dead Letter Topic (DLT) holding records that failed MongoDB persistence; processed with container-level backoff retry. |
+| **`chat-messages-save-parking`** | 12 | 2 | **Apache Avro** (`ChatMessageAvro`) | None (manual recovery) | — | Retains events that DLT processing cannot persist after bounded retries, including the failure and original Kafka location in headers. |
 | **`chat-system-messages`** | 6 | 2 | **JSON** (`SystemMessage`) | `system-websocket-group-${random.uuid}` (Dynamic fan-out per node) | 2 | Broadcasts both administrative announcements (`ANNOUNCEMENT`) and user world chat messages (`WORLD_CHAT`) across cluster nodes to `/topic/public`. |
 | **`message-update`** | 6 | 2 | **JSON** (`UpdateMessagePayload`) | `message-update-group-id` | 2 | Exclusively dispatches conversation read watermark sync events (`UpdateMessageType.STATUS` / `ReadReceiptResponse`). |
 | **`email-messages`** | 3 | 2 | **JSON** (`EmailPayload`) | `email-worker-group` | 1 | Asynchronously delivers registration and password-reset verification OTPs. *(Note: Email/phone change OTP in `UserServiceImpl` and admin broadcasts in `AdminEmailController` dispatch synchronously via `EmailService`).* |
@@ -140,10 +141,58 @@ Configured in `KafkaConfig.java` and executed in `DatabaseWriteBehindConsumer.ja
    - In MongoDB `BulkOperations.BulkMode.UNORDERED`, all non-failing operations in the batch succeed and commit independently.
    - When a `BulkOperationException` occurs, `retryBulkFailuresIndividually(payloadsToSave, boe)` iterates strictly through `boe.getErrors()`.
    - For each failed element:
-     - Ignores duplicate key errors (`code == 11000`) since the document is already safely committed.
-     - Retries *only the specific failed operations* individually by looking up their payload index via `error.getIndex()`. It does **not** re-execute already committed batch elements.
+     - Ignores duplicate key errors (`code == 11000`) only for `CREATE` deliveries, because message IDs are unique and duplicate creates are expected on replay. A duplicate-key failure during a mutation must not be mistaken for a successful update.
+     - Retries the indexed failed operations individually. When these retries succeed, already successful operations are not repeated.
+     - An individual retry failure propagates to the Kafka error handler. The container can retry the original batch and eventually transfer its records to the save DLT; this may redeliver operations that already succeeded.
+     - Missing/out-of-range error indices propagate instead of silently acknowledging an unknown result. An unindexed `DuplicateKeyException` causes individual checks of the batch rather than assuming that every write succeeded.
 
 3. **DLT Persistence Consumer & Container-Level Retry**:
-   - Fatal or persistent database write failures transfer the message payload to `chat-messages-save-dlt`.
+   - Main-batch failures receive four retries at 500ms intervals, then transfer to `chat-messages-save-dlt`.
    - `DatabaseWriteBehindConsumer.handleDltPersistence()` listens on `chat-messages-save-dlt` with group `chat-save-group-dlt`.
-   - The DLT listener uses the container factory `dltChatAvroListenerContainerFactory` configured with `FixedBackOff(5000L, 5L)` (retries up to 5 times with a 5-second interval) to replay and persist failed documents into MongoDB once database health is restored.
+   - MongoDB connectivity/resource failures, recoverable failures, and transient data-access errors (including wrapped causes) retry at five-second intervals without a fixed attempt limit. The affected DLT partition waits for recovery; the independent realtime consumer continues running.
+   - Other failures retry five times at five-second intervals, then move to `chat-messages-save-parking`. Classified fatal exceptions, including invalid arguments, move there immediately.
+   - Moving a record to either recovery topic waits for a successful Kafka send result. A failed transfer is not considered recovery, leaving the source delivery pending for retry. Payload, key, and Kafka failure/origin headers accompany the retained event.
+   - Batch and DLT consumer groups use `auto.offset.reset=earliest` when they have no valid committed offset. Existing committed offsets continue to apply; this does not rewind running consumer groups.
+   - The DLT consumer polls one record at a time with a five-minute max poll interval. This bounds per-poll retry work while reconnecting to MongoDB.
+
+4. **Retention and manual recovery**:
+   - Both save recovery topics use `cleanup.policy=delete`, `retention.ms=-1`, and `retention.bytes=-1`. They retain events until explicit cleanup, rather than expiring them under the broker's default retention. Compaction must not be enabled because the key is a conversation ID shared by many events.
+   - `spring.kafka.admin.modify-topic-configs=true` applies declared topic configurations to existing topics as well as creating new ones. Ensure Kafka Admin has permission to describe and alter topic configs, and check startup logs/effective broker settings before relying on retention. Two replicas require a two-broker environment.
+   - There is deliberately no automatic consumer for `chat-messages-save-parking`. Inspect the payload, original topic/partition/offset, and exception headers; correct the cause; then replay selected records to the **save DLT**, preserving the conversation key. Replaying onto `chat-messages` would also repeat realtime delivery.
+   - Inspect the current MongoDB message before replaying old mutations. This change does not add message versions or ordering protection: an older edit/reaction can overwrite newer state if replayed blindly. Replaying `CREATE` for an existing ID is ignored.
+   - Keep parked records until persistence has been checked. Replaying or acknowledging a record does not physically delete it from Kafka. Watch disk usage and plan explicit cleanup after recovery.
+   - This policy improves recovery while Kafka remains durable/available; it does not provide an atomic Kafka-to-MongoDB transaction or exactly-once effects.
+
+5. **Metrics and alerts**:
+   - `/actuator/prometheus` exports `chat_persistence_delivery_failures_total`, `chat_persistence_recoveries_total`, and `chat_persistence_recovery_failures_total`, tagged by `stage=batch|dlt`. Recovery counts mean a successful transfer to DLT/parking, not a completed MongoDB write. Delivery failure counts include repeated attempts.
+   - Persistence consumer factories bind Kafka client metrics with `persistence_stage=batch|dlt`, including `kafka_consumer_fetch_manager_records_lag_max`.
+   - `chatweb_be/prometheus/chat-persistence-alerts.yml` covers recovery publish failures, parked records, repeated delivery failures, and sustained consumer lag. Compose mounts the rule file and `prometheus.yml` loads it. Enable the existing `monitoring` profile to evaluate these alerts.
+   - Rules appear in the Prometheus alerts UI. External notifications require an Alertmanager/Grafana notification route; none is configured or sent by this change.
+
+#### Recovery verification
+
+Run backend tests with `./mvnw test`. Focused coverage:
+
+```sh
+./mvnw test -Dtest=DatabaseWriteBehindConsumerTest,DatabaseWriteBehindRecoveryTest,KafkaConfigTest,KafkaTopicConfigTest
+```
+
+Tests cover partial bulk failures, failed individual retries for all four actions, duplicate creates
+versus failed mutations, missing failure indices, retained-topic configuration, outage retries beyond
+the previous five-retry limit, parking payload/origin headers, and failed Kafka recovery publication.
+
+From `chatweb_be/prometheus`, validate and test the alert rules with Prometheus's `promtool`:
+
+```sh
+promtool check rules chat-persistence-alerts.yml
+promtool test rules chat-persistence-alerts.test.yml
+```
+
+The fixtures cover firing on failures/lag and avoiding false alerts for healthy traffic, normal
+batch-to-DLT transfers, and lag in unrelated realtime consumers.
+
+For an infrastructure check, use disposable messages in an isolated deployment: stop MongoDB, send
+messages/mutations, observe save DLT failures/lag, then restore MongoDB and verify persistence. Force a
+non-recoverable payload in the save DLT and verify parking; deny recovery-topic publication and verify
+that the source offset is not advanced past that record. Unit tests mock Kafka sends and do not replace
+this live broker check.
