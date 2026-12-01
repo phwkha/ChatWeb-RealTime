@@ -1,0 +1,64 @@
+rule_files:
+  - chat-persistence-alerts.yml
+evaluation_interval: 1m
+tests:
+  - name: failures and sustained lag produce the recovery alerts
+    interval: 1m
+    input_series:
+      - series: 'chat_persistence_recovery_failures_total{stage="batch"}'
+        values: '0 0 1 1 1 1 1'
+      - series: 'chat_persistence_recoveries_total{stage="dlt"}'
+        values: '0 0 1 1 1 1 1'
+      - series: 'chat_persistence_delivery_failures_total{stage="dlt"}'
+        values: '0+15x6'
+      - series: 'kafka_consumer_fetch_manager_records_lag_max{persistence_stage="batch"}'
+        values: '120+0x6'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ChatPersistenceRecoveryPublishFailed
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: Chat persistence could not transfer an event to its recovery topic
+              description: Inspect Kafka availability and recovery logs. The source record remains pending.
+      - eval_time: 3m
+        alertname: ChatPersistenceEventParked
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: Chat events require manual persistence recovery
+              description: Inspect chat-messages-save-parking and its exception headers before replaying events.
+      - eval_time: 6m
+        alertname: ChatPersistenceRepeatedFailures
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: Chat persistence keeps failing
+              description: Inspect MongoDB availability, consumer logs, and Kafka consumer lag.
+      - eval_time: 6m
+        alertname: ChatPersistenceConsumerLag
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: Chat persistence consumer lag remains elevated
+              description: MongoDB persistence is falling behind. Check the batch and DLT consumer groups.
+  - name: normal traffic and unrelated consumer lag do not alert
+    interval: 1m
+    input_series:
+      - series: 'chat_persistence_recovery_failures_total{stage="batch"}'
+        values: '0+0x6'
+      - series: 'chat_persistence_recoveries_total{stage="batch"}'
+        values: '0+1x6'
+      - series: 'chat_persistence_recoveries_total{stage="dlt"}'
+        values: '0+0x6'
+      - series: 'chat_persistence_delivery_failures_total{stage="dlt"}'
+        values: '0+0x6'
+      - series: 'kafka_consumer_fetch_manager_records_lag_max{persistence_stage="batch"}'
+        values: '10+0x6'
+      - series: 'kafka_consumer_fetch_manager_records_lag_max{persistence_stage="realtime"}'
+        values: '200+0x6'
+    alert_rule_test:
+      - {eval_time: 6m, alertname: ChatPersistenceRecoveryPublishFailed, exp_alerts: []}
+      - {eval_time: 6m, alertname: ChatPersistenceEventParked, exp_alerts: []}
+      - {eval_time: 6m, alertname: ChatPersistenceRepeatedFailures, exp_alerts: []}
+      - {eval_time: 6m, alertname: ChatPersistenceConsumerLag, exp_alerts: []}

@@ -31,6 +31,8 @@ import com.web.backend.controller.request.AddressRequest;
 import com.web.backend.controller.request.AdminCreateUserRequest;
 import com.web.backend.controller.request.AdminSearchUserRequest;
 import com.web.backend.controller.request.AdminUpdateUserRequest;
+import com.web.backend.controller.request.EmailRequest;
+import com.web.backend.controller.request.BulkEmailRequest;
 import com.web.backend.controller.response.AddressResponse;
 import com.web.backend.controller.response.PageResponse;
 import com.web.backend.controller.response.UserDetailResponse;
@@ -39,6 +41,8 @@ import com.web.backend.controller.response.UserSummaryResponse;
 import com.web.backend.exception.custom.AccessForbiddenException;
 import com.web.backend.exception.custom.ResourceConflictException;
 import com.web.backend.exception.custom.ResourceNotFoundException;
+import com.web.backend.kafka.producer.EmailProducer;
+import com.web.backend.kafka.producer.BulkEmailProducer;
 import com.web.backend.mapper.UserMapper;
 import com.web.backend.model.postgres.AddressEntity;
 import com.web.backend.model.postgres.PermissionEntity;
@@ -80,6 +84,9 @@ public class AdminServiceImpl implements AdminService {
     private final RedisTemplate<String, Object> redisTemplate;
 
     private final CuckooFilterService cuckooFilterService;
+
+    private final EmailProducer emailKafkaProducer;
+    private final BulkEmailProducer bulkEmailProducer;
 
     private static final String USERNAME_FILTER_KEY = "filter:usernames";
     private static final String EMAIL_FILTER_KEY = "filter:emails";
@@ -463,6 +470,16 @@ public class AdminServiceImpl implements AdminService {
         addressRepository.delete(addressToDelete);
 
         log.info("Admin deleted address id={} for user '{}'", addressId, targetUsername);
+    }
+
+    @Override
+    public void sendEmail(EmailRequest request) {
+        emailKafkaProducer.sendTextEmailTask(request.getTo(), request.getSubject(), request.getText());
+    }
+
+    @Override
+    public void sendEmailToAll(BulkEmailRequest request) {
+        bulkEmailProducer.sendBroadcastEmailTask(request.getSubject(), request.getText());
     }
 
     private boolean isRootAdmin(String username) {

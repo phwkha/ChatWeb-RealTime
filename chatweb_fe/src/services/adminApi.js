@@ -28,6 +28,7 @@ export const adminApi = {
   updateRole: (id, body) => apiRequest(`/api/admin/roles/${encodeURIComponent(id)}`, { method: 'PUT', body }),
   deleteRole: (id) => apiRequest(`/api/admin/roles/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   sendEmail: (body) => apiRequest('/api/admin/emails/send', { method: 'POST', body }),
+  sendEmailToAll: (body) => apiRequest('/api/admin/emails/send-all', { method: 'POST', body }),
   getSystemMessages: (cursor = null, size = 20) => {
     const query = new URLSearchParams({ size: String(size) })
     if (cursor) query.set('cursor', cursor)

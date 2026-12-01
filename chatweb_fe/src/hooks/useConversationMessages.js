@@ -22,6 +22,9 @@ export function useConversationMessages({
   blockedMessageIntervals,
   sendPrivateMessage,
   sendTypingStatus,
+  editMessage,
+  revokeMessage,
+  reactToMessage,
   showToast,
   t,
   selectedUserIsTyping,
@@ -108,6 +111,32 @@ export function useConversationMessages({
       return next
     })
   }, [currentUsernameKey])
+
+  const updateReplyMessageCache = useCallback((message) => {
+    if (!message?.id) return
+    const id = String(message.id)
+    if (!replyCacheRef.current.has(id)) return
+    replyCacheRef.current.set(id, message)
+    setReplyMessageCache((current) => ({ ...current, [id]: message }))
+  }, [])
+
+  const reconcileMessage = async (messageId, recipient) => {
+    const previous = messagesByUserRef.current[recipient]?.find((message) => message.id === messageId)
+    try {
+      const response = await apiRequest(`/api/messages/${encodeURIComponent(messageId)}`)
+      const message = response?.data
+      if (!message?.id) return
+      // A consumer update can arrive while this read is in flight. Keep the newer state.
+      if (messagesByUserRef.current[recipient]?.find((item) => item.id === messageId) !== previous) return
+      updateReplyMessageCache(message)
+      setMessagesByUser((current) => {
+        if (current[recipient]?.find((item) => item.id === messageId) !== previous) return current
+        return { ...current, [recipient]: upsertMessage(current[recipient] || [], message) }
+      })
+    } catch {
+      // The action remains unconfirmed; its caller already displays the error.
+    }
+  }
 
   const scrollToBottom = useCallback((instant = true) => {
     const stream = messageStreamRef.current
@@ -689,43 +718,49 @@ export function useConversationMessages({
 
   const toggleReaction = async (message, reactionType) => {
     if (!message?.id || !selectedUser || !user || reactionSubmittingId === message.id) return
-    const previousMessage = message
+    const recipient = selectedUser.username
     const previousReaction = message.reactions?.[user.username] || null
     const nextReaction = previousReaction === reactionType ? null : reactionType
     const nextReactions = { ...(message.reactions || {}) }
     if (nextReaction) nextReactions[user.username] = nextReaction
     else delete nextReactions[user.username]
-    const optimisticMessage = { ...message, reactions: nextReactions, reacted: Object.keys(nextReactions).length > 0 }
+    const optimisticMessage = { ...message, reactions: nextReactions, reacted: Object.keys(nextReactions).length > 0,
+      isReacted: Object.keys(nextReactions).length > 0 }
 
     setReactionPickerMessageId(null)
     setReactionSubmittingId(message.id)
     setMessagesByUser((current) => ({
       ...current,
-      [selectedUser.username]: upsertMessage(current[selectedUser.username] || [], optimisticMessage),
+      [recipient]: upsertMessage(current[recipient] || [], optimisticMessage),
     }))
 
     try {
-      const response = await apiRequest('/api/messages/reaction', {
-        method: 'POST',
-        body: { messageId: message.id, recipient: selectedUser.username, reactionType: nextReaction },
+      await reactToMessage({
+        messageId: message.id, recipient, reactionType: nextReaction,
       })
-      const updatedMessage = response?.data || optimisticMessage
-      setMessagesByUser((current) => ({
-        ...current,
-        [selectedUser.username]: upsertMessage(current[selectedUser.username] || [], updatedMessage),
-      }))
     } catch (error) {
-      setMessagesByUser((current) => ({
-        ...current,
-        [selectedUser.username]: upsertMessage(current[selectedUser.username] || [], previousMessage),
-      }))
-      showToast(getErrorMessage(error, t('reactionFailed')), 'error')
+      if (error?.cancelled) return
+      if (error?.unconfirmed) {
+        void reconcileMessage(message.id, recipient)
+      } else {
+        setMessagesByUser((current) => {
+          const latest = (current[recipient] || []).find((item) => item.id === message.id)
+          if (!latest || isMessageDeleted(latest) || (latest.reactions?.[user.username] || null) !== nextReaction) return current
+          const reactions = { ...(latest.reactions || {}) }
+          if (previousReaction) reactions[user.username] = previousReaction
+          else delete reactions[user.username]
+          const restored = { ...latest, reactions, reacted: Object.keys(reactions).length > 0, isReacted: Object.keys(reactions).length > 0 }
+          return { ...current, [recipient]: upsertMessage(current[recipient] || [], restored) }
+        })
+      }
+      if (!error?.silent) showToast(getErrorMessage(error, t('reactionFailed')), 'error')
     } finally {
-      setReactionSubmittingId(null)
+      setReactionSubmittingId((current) => current === message.id ? null : current)
     }
   }
 
   const beginMessageEdit = (message) => {
+    if (messageActionPending) return
     setEditingMessageId(message.id)
     setEditingMessageContent(message.content || '')
     setReactionPickerMessageId(null)
@@ -748,33 +783,18 @@ export function useConversationMessages({
     }
 
     setMessageActionPending(true)
+    const recipient = selectedUser.username
     try {
-      const response = await apiRequest('/api/messages/edit', {
-        method: 'PUT',
-        body: {
-          messageId: message.id,
-          recipient: selectedUser.username,
-          newContent,
-        },
-      })
-      const updated = { ...response?.data, edited: true, isEdited: true }
-      recordMessageEdit(message)
-      setMessagesByUser((current) => ({
-        ...current,
-        [selectedUser.username]: upsertMessage(current[selectedUser.username] || [], updated),
-      }))
-      if (message.id) {
-        const idKey = String(message.id)
-        if (replyCacheRef.current.has(idKey)) {
-          replyCacheRef.current.set(idKey, updated)
-          setReplyMessageCache((prev) => ({ ...prev, [idKey]: updated }))
-        }
+      const response = await editMessage({ messageId: message.id, recipient, newContent })
+      if (selectedRef.current?.username === recipient) {
+        setEditingMessageId(null)
+        setEditingMessageContent('')
       }
-      setEditingMessageId(null)
-      setEditingMessageContent('')
       showToast(response?.message || t('messageEdited'))
     } catch (error) {
-      showToast(getErrorMessage(error, t('actionFailed')), 'error')
+      if (error?.cancelled) return
+      if (error?.unconfirmed) void reconcileMessage(message.id, recipient)
+      if (!error?.silent) showToast(getErrorMessage(error, t('actionFailed')), 'error')
     } finally {
       setMessageActionPending(false)
     }
@@ -782,28 +802,17 @@ export function useConversationMessages({
 
   const revokeChatMessage = async () => {
     const message = revokeTargetMessage
-    if (!message?.id || !selectedUser) return
+    if (!message?.id || !selectedUser || messageActionPending) return
     setMessageActionPending(true)
+    const recipient = selectedUser.username
     try {
-      const response = await apiRequest('/api/messages/revoke', {
-        method: 'DELETE', body: { messageId: message.id, recipient: selectedUser.username },
-      })
-      const revoked = { ...message, content: '', fileUrl: null, fileName: null, deleted: true, isDeleted: true, reactions: null }
-      if (message.id) {
-        const idKey = String(message.id)
-        if (replyCacheRef.current.has(idKey)) {
-          replyCacheRef.current.set(idKey, revoked)
-          setReplyMessageCache((prev) => ({ ...prev, [idKey]: revoked }))
-        }
-      }
-      setMessagesByUser((current) => ({
-        ...current,
-        [selectedUser.username]: upsertMessage(current[selectedUser.username] || [], revoked),
-      }))
-      setRevokeTargetMessage(null)
+      const response = await revokeMessage({ messageId: message.id, recipient })
+      if (selectedRef.current?.username === recipient) setRevokeTargetMessage(null)
       showToast(response?.message || t('messageRevoked'))
     } catch (error) {
-      showToast(getErrorMessage(error, t('actionFailed')), 'error')
+      if (error?.cancelled) return
+      if (error?.unconfirmed) void reconcileMessage(message.id, recipient)
+      if (!error?.silent) showToast(getErrorMessage(error, t('actionFailed')), 'error')
     } finally {
       setMessageActionPending(false)
     }
@@ -878,6 +887,7 @@ export function useConversationMessages({
     saveMessageEdit,
     revokeChatMessage,
     recordMessageEdit,
+    updateReplyMessageCache,
     removeRateLimitedMessage,
   }
 }

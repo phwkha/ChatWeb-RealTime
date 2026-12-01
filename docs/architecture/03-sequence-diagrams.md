@@ -1,6 +1,6 @@
 # Core Business Sequence Diagrams
 
-This document details the end-to-end communication flows across the Client, Nginx Ingress, Spring Boot Backend, Redis Stack, Apache Kafka, PostgreSQL, and MongoDB for the five most critical business operations in ChatWeb.
+This document details the end-to-end communication flows across the Client, Nginx Ingress, Spring Boot Backend, Redis Stack, Apache Kafka, PostgreSQL, and MongoDB for core business operations in ChatWeb.
 
 ---
 
@@ -54,8 +54,8 @@ sequenceDiagram
 
     par Branch 1: Fast-Push Stream (<10ms latency)
         Kafka->>ChatConsumer: Consume ChatMessageAvro payload
-        ChatConsumer->>ChatConsumer: isDuplicate("chat_push", id + ":" + action, 10m)
-        ChatConsumer->>WSRouting: routeMessage(recipient, /queue/messages or /queue/notifications)
+        ChatConsumer->>ChatConsumer: executeOnce("chat_push", eventId, 10m, routeAction)
+        ChatConsumer->>WSRouting: routeMessage(recipient, /queue/messages)
         WSRouting->>Redis: Lookup target server node at ws:routing:servers:{recipient}
         alt Recipient is on Current Node
             WSRouting->>Recipient: Push STOMP frame directly to local session
@@ -67,7 +67,7 @@ sequenceDiagram
         WSRouting->>Sender: Receive ACK with localId to update UI message status
     and Branch 2: Write-Behind Stream (Batch Persistence)
         Kafka->>SaveConsumer: Poll batch of up to 200 records
-        SaveConsumer->>Mongo: Bulk unordered insert (CREATE) or upsert (EDIT, REVOKE, REACT)
+        SaveConsumer->>Mongo: Bulk unordered insert (CREATE)
         alt DuplicateKeyException Encountered (Code 11000)
             Mongo-->>SaveConsumer: Safely ignored (Idempotent write)
         else Unrecoverable Storage Exception
@@ -76,6 +76,49 @@ sequenceDiagram
         end
     end
 ```
+
+---
+
+### 1.1. Edit, Revoke, and React from the Frontend
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Actor as Acting user's browser
+    participant UI as useConversationMessages
+    participant Actions as useMessageActions / useChatSocket
+    participant Service as ChatController / ChatServiceImpl
+    participant Kafka as Kafka (chat-messages)
+    participant Push as ChatConsumer
+    participant Save as DatabaseWriteBehindConsumer
+    participant Mongo as MongoDB (messages)
+    actor Peer as Other participant
+
+    Actor->>UI: Edit / revoke / toggle reaction
+    UI->>Actions: Await typed command; reaction is optimistic
+    Actions->>Service: STOMP SEND to the action's destination
+    Service->>Service: Validate, rate limit, update Redis
+    Service->>Kafka: Publish Avro asynchronously
+    Note over Service, Actions: No extra success ACK from service
+    par Push consumer group
+        Kafka->>Push: EDIT / REVOKE / REACT event
+        Push->>Actor: /user/queue/notifications (actor + updated message)
+        Push->>Peer: /user/queue/notifications (same update)
+        Actor->>Actions: Apply state; match pending command
+        Actions-->>UI: Resolve promise
+        UI-->>Actor: Finish pending editor/dialog/reaction
+    and Persistence consumer group
+        Kafka->>Save: Same event, consumed independently
+        Save->>Mongo: Persist edit / revoke / reaction map
+    end
+    Note over Push, Mongo: Push confirmation does not confirm MongoDB persistence
+```
+
+Failures arrive on `/user/queue/errors`. A matching request rejects its command; reaction rollback
+only touches the actor's reaction. Missing-request errors, a 30-second timeout, or disconnect leave
+the outcome unconfirmed and trigger an individual-message read. The frontend does not automatically
+resend commands and still applies late consumer updates. Reaction events do not create PostgreSQL
+notification rows or frontend bell entries. See the [STOMP lifecycle and verification steps](../api/websocket-stomp-spec.md#frontend-lifecycle).
 
 ---
 
@@ -226,7 +269,7 @@ sequenceDiagram
     FriendSvc-->>Alice: 200 OK (Request sent)
 
     Kafka->>FriendConsumer: Consume notification event
-    FriendConsumer->>FriendConsumer: isDuplicate("friend_push", eventId, 10m)
+    FriendConsumer->>FriendConsumer: executeOnce("friend_push", eventId, 10m, routeAction)
     FriendConsumer->>WSRouting: routeMessage("bob", "/queue/notifications", payload)
     WSRouting->>Bob: Deliver STOMP frame to /user/queue/notifications (Unread badge increments)
 

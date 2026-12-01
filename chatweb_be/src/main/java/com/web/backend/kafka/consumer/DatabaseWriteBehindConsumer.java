@@ -4,6 +4,13 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.data.mongodb.BulkOperationException;
+import org.springframework.data.mongodb.core.BulkOperations;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
 
@@ -14,14 +21,6 @@ import com.web.backend.common.MessageType;
 import com.web.backend.kafka.avro.ChatMessageAvro;
 import com.web.backend.mapper.MessageMapper;
 import com.web.backend.model.mongodb.ChatMessage;
-
-import org.springframework.data.mongodb.core.BulkOperations;
-import org.springframework.data.mongodb.BulkOperationException;
-import org.springframework.data.mongodb.core.MongoTemplate;
-import org.springframework.data.mongodb.core.query.Criteria;
-import org.springframework.data.mongodb.core.query.Query;
-import org.springframework.data.mongodb.core.query.Update;
-import org.springframework.dao.DuplicateKeyException;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -77,7 +76,8 @@ public class DatabaseWriteBehindConsumer {
             bulkOps.execute();
             log.debug("Persisted batch of {} chat message operations to MongoDB", payloadsToSave.size());
         } catch (DuplicateKeyException dke) {
-            log.warn("Duplicate key detected in batch, treating as idempotent save: {}", dke.getMessage());
+            log.warn("Duplicate key detected in batch; checking each operation individually", dke);
+            payloadsToSave.forEach(this::saveIndividually);
         } catch (BulkOperationException boe) {
             log.warn("Bulk operation exception occurred during message batch persistence: {}", boe.getMessage());
             retryBulkFailuresIndividually(payloadsToSave, boe);
@@ -120,6 +120,9 @@ public class DatabaseWriteBehindConsumer {
             log.info("Successfully recovered and processed message '{}' [action={}] from DLT to MongoDB",
                     message.getId(), action);
         } catch (DuplicateKeyException dke) {
+            if (parseActionType(message.getActionType()) != ActionType.CREATE) {
+                throw dke;
+            }
             log.warn("Message '{}' in DLT was already saved (idempotent)", message.getId());
         } catch (Exception ex) {
             log.error("Failed to persist message '{}' from DLT, delegating to DLT retry backoff", message.getId(), ex);
@@ -129,18 +132,20 @@ public class DatabaseWriteBehindConsumer {
 
     private void retryBulkFailuresIndividually(List<ChatMessageAvro> payloadsToSave, BulkOperationException boe) {
         if (boe.getErrors() == null || boe.getErrors().isEmpty()) {
-            return;
+            throw boe;
         }
 
         Set<Integer> processedIndices = new HashSet<>();
         for (BulkWriteError error : boe.getErrors()) {
-            if (error.getCode() == 11000) {
-                log.debug("Duplicate key at index {} ignored (idempotent write)", error.getIndex());
-            } else {
-                int index = error.getIndex();
-                if (index >= 0 && index < payloadsToSave.size() && processedIndices.add(index)) {
-                    saveIndividually(payloadsToSave.get(index));
-                }
+            int index = error.getIndex();
+            if (index < 0 || index >= payloadsToSave.size()) {
+                throw boe;
+            }
+            if (error.getCode() == 11000
+                    && parseActionType(payloadsToSave.get(index).getActionType()) == ActionType.CREATE) {
+                log.debug("Duplicate CREATE at index {} ignored (idempotent write)", index);
+            } else if (processedIndices.add(index)) {
+                saveIndividually(payloadsToSave.get(index));
             }
         }
     }
@@ -171,9 +176,14 @@ public class DatabaseWriteBehindConsumer {
             }
             log.info("Individually processed previously failed message '{}' [action={}]", payload.getId(), action);
         } catch (DuplicateKeyException dke) {
+            if (parseActionType(payload.getActionType()) != ActionType.CREATE) {
+                throw dke;
+            }
             log.warn("Message '{}' already exists (idempotent), treating as success", payload.getId());
         } catch (Exception ex) {
-            log.error("Permanently failed to process message '{}' after individual retry", payload.getId(), ex);
+            log.error("Failed to process message '{}' after individual retry; delegating to Kafka retry",
+                    payload.getId(), ex);
+            throw ex;
         }
     }
 

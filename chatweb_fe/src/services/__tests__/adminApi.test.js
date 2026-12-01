@@ -71,6 +71,10 @@ describe('adminApi', () => {
     await adminApi.sendEmail(emailBody)
     expect(spy).toHaveBeenCalledWith('/api/admin/emails/send', { method: 'POST', body: emailBody })
 
+    const bulkBody = { subject: 'Notice', text: 'Hello' }
+    await adminApi.sendEmailToAll(bulkBody)
+    expect(spy).toHaveBeenCalledWith('/api/admin/emails/send-all', { method: 'POST', body: bulkBody })
+
     await adminApi.getSystemMessages('cur-99', 10)
     expect(spy).toHaveBeenCalledWith('/api/messages/system?size=10&cursor=cur-99')
 

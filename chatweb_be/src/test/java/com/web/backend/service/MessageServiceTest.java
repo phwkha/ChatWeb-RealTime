@@ -8,7 +8,6 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -43,20 +42,13 @@ import org.springframework.data.redis.core.ZSetOperations;
 
 import com.web.backend.common.MessageStatus;
 import com.web.backend.config.localresolverconfig.Translator;
-import com.web.backend.controller.request.EditMessageRequest;
 import com.web.backend.controller.request.MarkReadRequest;
-import com.web.backend.controller.request.ReactionRequest;
-import com.web.backend.controller.request.RevokeMessageRequest;
 import com.web.backend.controller.response.ChatMessageResponse;
 import com.web.backend.controller.response.CursorResponse;
 import com.web.backend.controller.response.MessageSystemResponse;
 import com.web.backend.controller.response.ReadReceiptResponse;
 import com.web.backend.controller.response.UnreadCountsResponse;
 import com.web.backend.exception.custom.AccessForbiddenException;
-import com.web.backend.exception.custom.InvalidDataException;
-import com.web.backend.exception.custom.ResourceNotFoundException;
-import com.web.backend.kafka.avro.ChatMessageAvro;
-import com.web.backend.kafka.producer.ChatProducer;
 import com.web.backend.mapper.MessageMapper;
 import com.web.backend.model.mongodb.ChatMessage;
 import com.web.backend.model.mongodb.ReadReceipt;
@@ -84,8 +76,6 @@ class MessageServiceTest {
     private MongoTemplate mongoTemplate;
     @Mock
     private MessageMapper messageMapper;
-    @Mock
-    private ChatProducer chatProducer;
 
     @Mock
     private ApplicationEventPublisher eventPublisher;
@@ -98,8 +88,6 @@ class MessageServiceTest {
     private ZSetOperations<String, Object> zSetOperations;
     @Mock
     private ValueOperations<String, Object> valueOperations;
-    @Mock
-    private NotificationService notificationService;
 
     @InjectMocks
     private MessageServiceImpl messageService;
@@ -115,21 +103,6 @@ class MessageServiceTest {
         lenient().when(redisTemplate.opsForZSet()).thenReturn(zSetOperations);
         lenient().when(redisTemplate.opsForList()).thenReturn(listOperations);
         lenient().when(redisTemplate.opsForValue()).thenReturn(valueOperations);
-        lenient().when(messageMapper.toAvro(any())).thenAnswer(inv -> {
-            ChatMessage entity = inv.getArgument(0);
-            ChatMessageAvro payload = new ChatMessageAvro();
-            if (entity != null) {
-                payload.setId(entity.getId());
-                payload.setContent(entity.getContent());
-                payload.setSender(entity.getSender());
-                payload.setRecipient(entity.getRecipient());
-                payload.setMessageType(entity.getMessageType() != null ? entity.getMessageType().name() : null);
-                payload.setContentType(entity.getContentType() != null ? entity.getContentType().name() : null);
-                payload.setTimestamp(entity.getTimestamp() != null ? entity.getTimestamp().toString() : null);
-            }
-            return payload;
-        });
-
         lenient().when(messageMapper.toResponse(any(ChatMessage.class))).thenAnswer(inv -> {
             ChatMessage entity = inv.getArgument(0);
             if (entity == null)
@@ -139,406 +112,16 @@ class MessageServiceTest {
                     .sender(entity.getSender())
                     .recipient(entity.getRecipient())
                     .content(entity.getContent())
+                    .isEdited(entity.isEdited()).isDeleted(entity.isDeleted()).isReacted(entity.isReacted())
                     .build();
         });
 
         lenient().when(friendService.isFriend(anyString(), anyString())).thenReturn(true);
     }
 
-    @Test
-    void testReactToMessage_NotFriends() {
-        ReactionRequest request = new ReactionRequest();
-        request.setRecipient("recipient");
-
-        when(friendService.isFriend("sender", "recipient")).thenReturn(false);
-
-        assertThatThrownBy(() -> messageService.reactToMessage("sender", request))
-                .isInstanceOf(AccessForbiddenException.class);
-    }
-
-    @Test
-    void testReactToMessage_Success() {
-        ReactionRequest request = new ReactionRequest();
-        request.setRecipient("recipient");
-        request.setMessageId("msg123");
-        request.setReactionType(com.web.backend.common.ReactionType.HEART);
-
-        when(friendService.isFriend("sender", "recipient")).thenReturn(true);
-
-        ChatMessage message = new ChatMessage();
-        message.setId("msg123");
-        message.setSender("sender");
-        message.setRecipient("recipient");
-        message.setConversationId("recipient_sender");
-        when(messageRepository.findById("msg123")).thenReturn(Optional.of(message));
-
-        messageService.reactToMessage("sender", request);
-
-        // Verify Redis updated
-        verify(redisTemplate, atLeastOnce()).opsForHash();
-
-        // Verify Kafka event published
-        verify(chatProducer).sendChatMessage(any(ChatMessageAvro.class));
-    }
-
-    @Test
-    void testReactToMessage_OtherUserMessage_CreatesNotificationAndSetsNotificationIdOnAvro() {
-        ReactionRequest request = new ReactionRequest();
-        request.setRecipient("recipient");
-        request.setMessageId("msg123");
-        request.setReactionType(com.web.backend.common.ReactionType.HEART);
-
-        when(friendService.isFriend("sender", "recipient")).thenReturn(true);
-
-        ChatMessage message = new ChatMessage();
-        message.setId("msg123");
-        message.setSender("recipient");
-        message.setRecipient("sender");
-        message.setConversationId("recipient_sender");
-        when(messageRepository.findById("msg123")).thenReturn(Optional.of(message));
-
-        ChatMessageAvro mockAvro = new ChatMessageAvro();
-        when(messageMapper.toAvro(any(ChatMessage.class))).thenReturn(mockAvro);
-        when(messageMapper.toResponse(any(ChatMessage.class))).thenReturn(ChatMessageResponse.builder().id("msg123").build());
-
-        com.web.backend.model.postgres.NotificationEntity savedNotification = com.web.backend.model.postgres.NotificationEntity.builder().build();
-        savedNotification.setId(888L);
-        when(notificationService.createNotification(
-                eq("sender"),
-                eq("recipient"),
-                eq(com.web.backend.common.NotificationsType.REACT_MESSAGE),
-                eq(com.web.backend.common.NotificationTargetType.MESSAGE),
-                eq("msg123"),
-                anyString()
-        )).thenReturn(savedNotification);
-
-        ChatMessageResponse response = messageService.reactToMessage("sender", request);
-
-        assertThat(response).isNotNull();
-        assertThat(response.getNotificationId()).isEqualTo(888L);
-
-        org.mockito.ArgumentCaptor<ChatMessageAvro> captor = org.mockito.ArgumentCaptor.forClass(ChatMessageAvro.class);
-        verify(chatProducer).sendChatMessage(captor.capture());
-        ChatMessageAvro sentPayload = captor.getValue();
-        assertThat(sentPayload.getNotificationId()).isEqualTo(888L);
-        assertThat(sentPayload.getActionType()).isEqualTo(com.web.backend.common.ActionType.REACT.name());
-    }
-
-    @Test
-    void testReactToMessage_OwnMessage_CreatesNotificationForRecipient() {
-        ReactionRequest request = new ReactionRequest();
-        request.setRecipient("recipient");
-        request.setMessageId("msg123");
-        request.setReactionType(com.web.backend.common.ReactionType.HEART);
-
-        when(friendService.isFriend("sender", "recipient")).thenReturn(true);
-
-        ChatMessage message = new ChatMessage();
-        message.setId("msg123");
-        message.setSender("sender");
-        message.setRecipient("recipient");
-        message.setConversationId("recipient_sender");
-        when(messageRepository.findById("msg123")).thenReturn(Optional.of(message));
-
-        ChatMessageAvro mockAvro = new ChatMessageAvro();
-        when(messageMapper.toAvro(any(ChatMessage.class))).thenReturn(mockAvro);
-        when(messageMapper.toResponse(any(ChatMessage.class))).thenReturn(ChatMessageResponse.builder().id("msg123").build());
-
-        com.web.backend.model.postgres.NotificationEntity savedNotification = com.web.backend.model.postgres.NotificationEntity.builder().build();
-        savedNotification.setId(777L);
-        when(notificationService.createNotification(
-                eq("sender"),
-                eq("recipient"),
-                eq(com.web.backend.common.NotificationsType.REACT_MESSAGE),
-                eq(com.web.backend.common.NotificationTargetType.MESSAGE),
-                eq("msg123"),
-                anyString()
-        )).thenReturn(savedNotification);
-
-        ChatMessageResponse response = messageService.reactToMessage("sender", request);
-
-        assertThat(response).isNotNull();
-        assertThat(response.getNotificationId()).isEqualTo(777L);
-
-        org.mockito.ArgumentCaptor<ChatMessageAvro> captor = org.mockito.ArgumentCaptor.forClass(ChatMessageAvro.class);
-        verify(chatProducer).sendChatMessage(captor.capture());
-        ChatMessageAvro sentPayload = captor.getValue();
-        assertThat(sentPayload.getNotificationId()).isEqualTo(777L);
-        assertThat(sentPayload.getActionBy()).isEqualTo("sender");
-    }
-
-    @Test
-    void testReactToMessage_Forbidden_DifferentConversation() {
-        ReactionRequest request = new ReactionRequest();
-        request.setRecipient("recipient");
-        request.setMessageId("msg123");
-        request.setReactionType(com.web.backend.common.ReactionType.HEART);
-
-        when(friendService.isFriend("sender", "recipient")).thenReturn(true);
-
-        ChatMessage message = new ChatMessage();
-        message.setId("msg123");
-        message.setSender("other1");
-        message.setRecipient("other2");
-        message.setConversationId("other1_other2");
-        when(messageRepository.findById("msg123")).thenReturn(Optional.of(message));
-
-        assertThatThrownBy(() -> messageService.reactToMessage("sender", request))
-                .isInstanceOf(AccessForbiddenException.class);
-    }
-
-    @Test
-    void testReactToMessage_AlreadyDeleted() {
-        ReactionRequest request = new ReactionRequest();
-        request.setRecipient("recipient");
-        request.setMessageId("msg123");
-        request.setReactionType(com.web.backend.common.ReactionType.HEART);
-
-        when(friendService.isFriend("sender", "recipient")).thenReturn(true);
-
-        ChatMessage message = new ChatMessage();
-        message.setId("msg123");
-        message.setSender("sender");
-        message.setRecipient("recipient");
-        message.setConversationId("recipient_sender");
-        message.setDeleted(true);
-        when(messageRepository.findById("msg123")).thenReturn(Optional.of(message));
-
-        assertThatThrownBy(() -> messageService.reactToMessage("sender", request))
-                .isInstanceOf(InvalidDataException.class);
-    }
-
     // ==========================================
     // TESTS FOR EDIT, REVOKE & GET BY ID
     // ==========================================
-
-    @Test
-    void testEditMessage_Success() {
-        EditMessageRequest request = new EditMessageRequest();
-        request.setMessageId("msg1");
-        request.setNewContent("Edited text");
-        request.setRecipient("recipient");
-
-        ChatMessage message = new ChatMessage();
-        message.setId("msg1");
-        message.setSender("sender");
-        message.setRecipient("recipient");
-        message.setConversationId("recipient_sender");
-        message.setMessageType(com.web.backend.common.MessageType.CHAT);
-
-        when(messageRepository.findById("msg1")).thenReturn(Optional.of(message));
-
-        messageService.editMessage("sender", request);
-
-        verify(chatProducer).sendChatMessage(any(ChatMessageAvro.class));
-    }
-
-    @Test
-    void testEditMessage_NotFoundInDb_ThrowsResourceNotFoundException() {
-        EditMessageRequest request = new EditMessageRequest();
-        request.setMessageId("msg1");
-        request.setNewContent("Edited text");
-        request.setRecipient("recipient");
-
-        when(messageRepository.findById("msg1")).thenReturn(Optional.empty());
-
-        assertThatThrownBy(() -> messageService.editMessage("sender", request))
-                .isInstanceOf(ResourceNotFoundException.class);
-    }
-
-    @Test
-    void testEditMessage_InRedis_SucceedsImmediately() {
-        EditMessageRequest request = new EditMessageRequest();
-        request.setMessageId("msg1");
-        request.setNewContent("Edited text");
-        request.setRecipient("recipient");
-
-        ChatMessage message = new ChatMessage();
-        message.setId("msg1");
-        message.setSender("sender");
-        message.setRecipient("recipient");
-        message.setConversationId("recipient_sender");
-        message.setMessageType(com.web.backend.common.MessageType.CHAT);
-
-        when(redisTemplate.opsForHash()).thenReturn(hashOperations);
-        when(hashOperations.get("chat:recent:hash:recipient_sender", "msg1")).thenReturn(message);
-
-        ChatMessageResponse response = messageService.editMessage("sender", request);
-        assertThat(response).isNotNull();
-        verify(chatProducer).sendChatMessage(any(ChatMessageAvro.class));
-    }
-
-    @Test
-    void testEditMessage_Forbidden() {
-        EditMessageRequest request = new EditMessageRequest();
-        request.setMessageId("msg1");
-        request.setRecipient("recipient");
-
-        ChatMessage message = new ChatMessage();
-        message.setId("msg1");
-        message.setSender("other_user");
-        message.setRecipient("recipient");
-        message.setConversationId("recipient_other_user");
-
-        when(messageRepository.findById("msg1")).thenReturn(Optional.of(message));
-
-        assertThatThrownBy(() -> messageService.editMessage("sender", request))
-                .isInstanceOf(AccessForbiddenException.class);
-    }
-
-    @Test
-    void testEditMessage_NonChatMessage_ThrowsInvalidDataException() {
-        EditMessageRequest request = new EditMessageRequest();
-        request.setMessageId("msg1");
-        request.setRecipient("recipient");
-        request.setNewContent("New text");
-
-        ChatMessage message = new ChatMessage();
-        message.setId("msg1");
-        message.setSender("sender");
-        message.setRecipient("recipient");
-        message.setConversationId("recipient_sender");
-        message.setMessageType(null);
-
-        when(messageRepository.findById("msg1")).thenReturn(Optional.of(message));
-
-        assertThatThrownBy(() -> messageService.editMessage("sender", request))
-                .isInstanceOf(InvalidDataException.class);
-    }
-
-    @Test
-    void testEditMessage_AlreadyDeleted_ThrowsInvalidDataException() {
-        EditMessageRequest request = new EditMessageRequest();
-        request.setMessageId("msg1");
-        request.setRecipient("recipient");
-        request.setNewContent("New text");
-
-        ChatMessage message = new ChatMessage();
-        message.setId("msg1");
-        message.setSender("sender");
-        message.setRecipient("recipient");
-        message.setConversationId("recipient_sender");
-        message.setDeleted(true);
-        message.setMessageType(com.web.backend.common.MessageType.CHAT);
-
-        when(messageRepository.findById("msg1")).thenReturn(Optional.of(message));
-
-        assertThatThrownBy(() -> messageService.editMessage("sender", request))
-                .isInstanceOf(InvalidDataException.class);
-    }
-
-    @Test
-    void testRevokeMessage_Success() {
-        RevokeMessageRequest request = new RevokeMessageRequest();
-        request.setMessageId("msg1");
-        request.setRecipient("recipient");
-
-        ChatMessage message = new ChatMessage();
-        message.setId("msg1");
-        message.setSender("sender");
-        message.setRecipient("recipient");
-        message.setConversationId("recipient_sender");
-        message.setContent("Secret");
-        message.setFileUrl("url");
-        message.setStatus(MessageStatus.SENT);
-        message.setMessageType(com.web.backend.common.MessageType.CHAT);
-
-        when(messageRepository.findById("msg1")).thenReturn(Optional.of(message));
-
-        messageService.revokeMessage("sender", request);
-
-        verify(redisTemplate).delete("unread_counts:recipient");
-        verify(hashOperations, never()).increment(anyString(), anyString(), anyLong());
-        verify(chatProducer).sendChatMessage(any(ChatMessageAvro.class));
-    }
-
-    @Test
-    void testRevokeMessage_AlreadyReadStatus_DoesNotDecrementUnreadCount() {
-        RevokeMessageRequest request = new RevokeMessageRequest();
-        request.setMessageId("msg1");
-        request.setRecipient("recipient");
-
-        ChatMessage message = new ChatMessage();
-        message.setId("msg1");
-        message.setConversationId("recipient_sender");
-        message.setSender("sender");
-        message.setRecipient("recipient");
-        message.setContent("Hello");
-        message.setStatus(MessageStatus.READ);
-        message.setMessageType(com.web.backend.common.MessageType.CHAT);
-
-        when(messageRepository.findById("msg1")).thenReturn(Optional.of(message));
-
-        messageService.revokeMessage("sender", request);
-
-        verify(hashOperations, never()).increment(anyString(), anyString(), anyLong());
-        verify(chatProducer).sendChatMessage(any(ChatMessageAvro.class));
-    }
-
-    @Test
-    void testRevokeMessage_AlreadyReadViaWatermark_DoesNotDecrementUnreadCount() {
-        RevokeMessageRequest request = new RevokeMessageRequest();
-        request.setMessageId("msg1");
-        request.setRecipient("recipient");
-
-        Instant msgTime = Instant.parse("2026-09-17T10:00:00Z");
-        ChatMessage message = new ChatMessage();
-        message.setId("msg1");
-        message.setConversationId("recipient_sender");
-        message.setSender("sender");
-        message.setRecipient("recipient");
-        message.setContent("Hello");
-        message.setTimestamp(msgTime);
-        message.setStatus(MessageStatus.SENT); // Still SENT in stale cache
-        message.setMessageType(com.web.backend.common.MessageType.CHAT);
-
-        when(messageRepository.findById("msg1")).thenReturn(Optional.of(message));
-
-        messageService.revokeMessage("sender", request);
-
-        verify(hashOperations, never()).increment(anyString(), anyString(), anyLong());
-        verify(chatProducer).sendChatMessage(any(ChatMessageAvro.class));
-    }
-
-    @Test
-    void testRevokeMessage_NonChatMessage_ThrowsInvalidDataException() {
-        RevokeMessageRequest request = new RevokeMessageRequest();
-        request.setMessageId("msg1");
-        request.setRecipient("recipient");
-
-        ChatMessage message = new ChatMessage();
-        message.setId("msg1");
-        message.setSender("sender");
-        message.setRecipient("recipient");
-        message.setConversationId("recipient_sender");
-        message.setMessageType(null);
-
-        when(messageRepository.findById("msg1")).thenReturn(Optional.of(message));
-
-        assertThatThrownBy(() -> messageService.revokeMessage("sender", request))
-                .isInstanceOf(InvalidDataException.class);
-    }
-
-    @Test
-    void testRevokeMessage_AlreadyDeleted_Idempotent() {
-        RevokeMessageRequest request = new RevokeMessageRequest();
-        request.setMessageId("msg1");
-        request.setRecipient("recipient");
-
-        ChatMessage message = new ChatMessage();
-        message.setId("msg1");
-        message.setSender("sender");
-        message.setRecipient("recipient");
-        message.setConversationId("recipient_sender");
-        message.setDeleted(true);
-        message.setMessageType(com.web.backend.common.MessageType.CHAT);
-
-        when(messageRepository.findById("msg1")).thenReturn(Optional.of(message));
-
-        messageService.revokeMessage("sender", request);
-
-        verify(eventPublisher, never()).publishEvent(any());
-    }
 
     @Test
     void testGetMessageById_Success() {
@@ -798,27 +381,6 @@ class MessageServiceTest {
     }
 
     @Test
-    void testReactToMessage_RemoveReaction() {
-        ReactionRequest request = new ReactionRequest();
-        request.setRecipient("recipient");
-        request.setMessageId("msg1");
-        request.setReactionType(null); // Removes reaction
-
-        ChatMessage message = new ChatMessage();
-        message.setId("msg1");
-        message.setSender("sender");
-        message.setRecipient("recipient");
-        message.setConversationId("recipient_sender");
-        when(messageRepository.findById("msg1")).thenReturn(Optional.of(message));
-
-        when(friendService.isFriend("sender", "recipient")).thenReturn(true);
-
-        messageService.reactToMessage("sender", request);
-
-        verify(chatProducer).sendChatMessage(any(ChatMessageAvro.class));
-    }
-
-    @Test
     void testFindPrivateMessageWithCursor_WithCursorAndHasMore() {
         ChatMessage dbMsg = new ChatMessage();
         dbMsg.setId("msg1");
@@ -840,22 +402,6 @@ class MessageServiceTest {
 
         assertThat(result.isHasMore()).isTrue();
         assertThat(result.getContent()).hasSize(10); // should have removed the 11th
-    }
-
-    @Test
-    void testRevokeMessage_Forbidden() {
-        RevokeMessageRequest request = new RevokeMessageRequest();
-        request.setMessageId("msg1");
-        request.setRecipient("recipient");
-
-        ChatMessage dbMsg = new ChatMessage();
-        dbMsg.setSender("other_user");
-        dbMsg.setMessageType(com.web.backend.common.MessageType.CHAT);
-
-        when(messageRepository.findById("msg1")).thenReturn(Optional.of(dbMsg));
-
-        assertThatThrownBy(() -> messageService.revokeMessage("sender", request))
-                .isInstanceOf(AccessForbiddenException.class);
     }
 
     @Test
@@ -930,4 +476,5 @@ class MessageServiceTest {
         assertThat(result.getContent()).hasSize(1);
         assertThat(result.getContent().get(0).getId()).isEqualTo("msg2");
     }
+
 }

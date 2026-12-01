@@ -1,11 +1,13 @@
 import React from 'react'
-import { render, screen, waitFor, within, fireEvent } from '@testing-library/react'
+import { render, screen, waitFor, within, fireEvent, act } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import AdminPage from '../AdminPage.jsx'
 import { adminApi } from '../../services/adminApi.js'
 import * as authContext from '../../context/auth-context.js'
 import * as languageContext from '../../context/language-context.js'
+
+const { confirmRequest } = vi.hoisted(() => ({ confirmRequest: vi.fn() }))
 
 vi.mock('../../context/auth-context.js', () => ({
   useAuth: vi.fn(),
@@ -16,7 +18,7 @@ vi.mock('../../context/language-context.js', () => ({
 }))
 
 vi.mock('../../context/ConfirmDialogContext.jsx', () => ({
-  useConfirm: () => vi.fn().mockResolvedValue(true),
+  useConfirm: () => confirmRequest,
   ConfirmDialogProvider: ({ children }) => children,
 }))
 
@@ -54,17 +56,91 @@ vi.mock('../../services/adminApi.js', () => ({
     deleteReport: vi.fn().mockResolvedValue({ message: 'Report deleted' }),
     deleteUser: vi.fn().mockResolvedValue({ message: 'User deleted' }),
     deleteAvatar: vi.fn().mockResolvedValue({ message: 'Avatar deleted' }),
+    sendEmail: vi.fn().mockResolvedValue({ code: 200 }),
+    sendEmailToAll: vi.fn().mockResolvedValue({ code: 200 }),
   },
 }))
 
 describe('AdminPage Permission-Based UI Rendering', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
+    confirmRequest.mockReset().mockResolvedValue(true)
+    adminApi.sendEmail.mockReset().mockResolvedValue({ code: 200 })
+    adminApi.sendEmailToAll.mockReset().mockResolvedValue({ code: 200 })
     vi.mocked(languageContext.useLanguage).mockReturnValue({
       language: 'vi',
       setLanguage: vi.fn(),
       t: (key) => key,
     })
+  })
+
+  function openEmailForm() {
+    vi.mocked(authContext.useAuth).mockReturnValue({
+      user: { username: 'mail-admin', permissions: ['ADMIN_SEND_EMAIL'] },
+      logout: vi.fn(),
+    })
+    render(<MemoryRouter initialEntries={['/admin']}><AdminPage /></MemoryRouter>)
+    fireEvent.click(within(screen.getByRole('navigation')).getByRole('button', { name: 'Email hệ thống' }))
+    fireEvent.change(screen.getByLabelText('Tiêu đề'), { target: { value: 'Notice' } })
+    fireEvent.change(screen.getByLabelText('Nội dung'), { target: { value: 'Body' } })
+  }
+
+  it('confirms bulk dispatch and submits only subject and text', async () => {
+    openEmailForm()
+    fireEvent.change(screen.getByLabelText('Phạm vi gửi'), { target: { value: 'all' } })
+    expect(screen.queryByLabelText('Người nhận')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Gửi cho tất cả người dùng' }))
+    await waitFor(() => expect(adminApi.sendEmailToAll).toHaveBeenCalledExactlyOnceWith({ subject: 'Notice', text: 'Body' }))
+    expect(confirmRequest).toHaveBeenCalledOnce()
+    expect(adminApi.sendEmail).not.toHaveBeenCalled()
+    await waitFor(() => expect(screen.getByLabelText('Tiêu đề')).toHaveValue(''))
+  })
+
+  it('keeps the draft and sends nothing when bulk confirmation is cancelled', async () => {
+    confirmRequest.mockResolvedValueOnce(false)
+    openEmailForm()
+    fireEvent.change(screen.getByLabelText('Phạm vi gửi'), { target: { value: 'all' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Gửi cho tất cả người dùng' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Gửi cho tất cả người dùng' })).toBeEnabled())
+    expect(adminApi.sendEmailToAll).not.toHaveBeenCalled()
+    expect(screen.getByLabelText('Tiêu đề')).toHaveValue('Notice')
+    expect(screen.getByLabelText('Nội dung')).toHaveValue('Body')
+  })
+
+  it('keeps the draft after a failed bulk request', async () => {
+    adminApi.sendEmailToAll.mockRejectedValueOnce(new Error('Gửi yêu cầu thất bại'))
+    openEmailForm()
+    fireEvent.change(screen.getByLabelText('Phạm vi gửi'), { target: { value: 'all' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Gửi cho tất cả người dùng' }))
+    await waitFor(() => expect(screen.getByText('Gửi yêu cầu thất bại')).toBeInTheDocument())
+    expect(screen.getByLabelText('Tiêu đề')).toHaveValue('Notice')
+    expect(screen.getByLabelText('Nội dung')).toHaveValue('Body')
+  })
+
+  it('blocks repeated bulk submits while the request is pending', async () => {
+    let resolveRequest
+    adminApi.sendEmailToAll.mockReturnValueOnce(new Promise((resolve) => { resolveRequest = resolve }))
+    openEmailForm()
+    fireEvent.change(screen.getByLabelText('Phạm vi gửi'), { target: { value: 'all' } })
+    const form = screen.getByLabelText('Tiêu đề').closest('form')
+    fireEvent.submit(form)
+    fireEvent.submit(form)
+    await waitFor(() => expect(adminApi.sendEmailToAll).toHaveBeenCalledOnce())
+    expect(confirmRequest).toHaveBeenCalledOnce()
+    expect(screen.getByLabelText('Phạm vi gửi')).toBeDisabled()
+    await act(async () => resolveRequest({ code: 200 }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Gửi cho tất cả người dùng' })).toBeEnabled())
+  })
+
+  it('still sends individual email through the existing endpoint without bulk confirmation', async () => {
+    openEmailForm()
+    fireEvent.change(screen.getByLabelText('Người nhận'), { target: { value: 'user@example.com' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Gửi email', exact: true }))
+    await waitFor(() => expect(adminApi.sendEmail).toHaveBeenCalledExactlyOnceWith({
+      to: 'user@example.com', subject: 'Notice', text: 'Body',
+    }))
+    expect(confirmRequest).not.toHaveBeenCalled()
+    expect(adminApi.sendEmailToAll).not.toHaveBeenCalled()
   })
 
   it('renders "Không có quyền truy cập" when user has zero admin permissions', () => {

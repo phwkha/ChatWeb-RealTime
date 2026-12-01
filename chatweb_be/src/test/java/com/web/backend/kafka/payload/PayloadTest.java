@@ -7,6 +7,13 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class PayloadTest {
+    @Test
+    void bulkPageContextSurvivesJsonRoundTrip() throws Exception {
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var event = new BulkEmailPayload("broadcast", "Notice", "Body", 200, 500L);
+        assertEquals(event, mapper.readValue(mapper.writeValueAsString(event), BulkEmailPayload.class));
+    }
+
 
     @Test
     void emailPayload_NullOrBlankEventId_GeneratesUuid() {
@@ -40,6 +47,30 @@ class PayloadTest {
         EmailPayload legacy = new EmailPayload("TEXT", "user@test.com", null, null, "Subj", "Cont");
         assertNotNull(legacy.eventId());
         assertEquals("TEXT", legacy.type());
+    }
+
+    @Test
+    void otpContextSurvivesJsonSerialization() throws Exception {
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        EmailPayload original = EmailPayload.createOtpEvent("user@test.com", "user", "123456",
+                "otp:PASSWORD_RESET:user");
+
+        EmailPayload restored = mapper.readValue(mapper.writeValueAsString(original), EmailPayload.class);
+
+        assertEquals(original, restored);
+        assertEquals("otp:PASSWORD_RESET:user", restored.otpRedisKey());
+    }
+
+    @Test
+    void queuedLegacyPayloadStillDeserializesWithoutOtpContext() throws Exception {
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        EmailPayload legacy = mapper.readValue("""
+                {"eventId":"old-event","type":"OTP","to":"user@test.com","name":"user","otp":"123456"}
+                """, EmailPayload.class);
+
+        assertEquals("old-event", legacy.eventId());
+        assertEquals("123456", legacy.otp());
+        assertNull(legacy.otpRedisKey());
     }
 
     @Test

@@ -40,24 +40,26 @@ Implement the **Write-Behind Pattern** using **Apache Kafka** with **Dual Compet
 sequenceDiagram
     autonumber
     actor Client as Client A
-    participant Backend as ChatService / RestControllers
+    participant Backend as ChatController / ChatService
     participant Kafka as Kafka (chat-messages)
     participant FastPush as ChatConsumer (chat-websocket-group)
     participant BatchSave as DBWriteBehindConsumer (chat-save-group)
     participant Mongo as MongoDB (messages)
     actor Recipient as Client B
 
-    Client->>Backend: CREATE (WebSocket) or EDIT/REVOKE/REACT (REST)
-    Backend->>Backend: Check RateLimit & Idempotency
+    Client->>Backend: CREATE / EDIT / REVOKE / REACT (WebSocket)
+    Backend->>Backend: Validate, rate limit, deduplicate CREATE by localId
     Backend->>Kafka: Publish ChatMessageAvro to "chat-messages"
     
     par Stream 1: Fast-Push (<10ms latency)
         Kafka->>FastPush: Consume ChatMessageAvro
-        FastPush->>FastPush: ConsumerDeduplicationService.isDuplicate()
+        FastPush->>FastPush: ConsumerDeduplicationService.executeOnce(eventId, action)
         alt Action is CREATE
             FastPush->>Recipient: Dispatch via WebSocket (/user/queue/messages)
+            FastPush->>Client: Echo message with localId (/user/queue/messages)
         else Action is EDIT / REVOKE / REACT
             FastPush->>Recipient: Dispatch via WebSocket (/user/queue/notifications)
+            FastPush->>Client: Confirm update (/user/queue/notifications)
         end
     and Stream 2: Write-Behind (Bulk Persistence)
         Kafka->>BatchSave: Poll batch of up to 200 records
@@ -66,17 +68,19 @@ sequenceDiagram
 ```
 
 1. **Fast-Push Stream (`chat-websocket-group`)**:
-   - Single-record consumption configured with `concurrency = 4` and `@RetryableTopic` backoff (5 attempts, 200ms delay).
-   - Resolves target server node and pushes real-time payloads to the recipient over WebSocket (`/user/queue/messages` for new chat messages, `/user/queue/notifications` for edits, revocations, and reactions).
+   - Single-record consumption configured with `concurrency = 4` and `@RetryableTopic` backoff (10 attempts, starting at 200ms and doubling up to 30 seconds).
+   - Resolves target server nodes and pushes real-time payloads to both participants (`/user/queue/messages` for new chat messages, `/user/queue/notifications` for edits, revocations, and reactions). The frontend completes a mutation when its matching consumer update arrives; the service sends no extra success ACK.
 2. **Write-Behind Stream (`chat-save-group`)**:
    - Batch consumption configured with `concurrency = 2`, polling up to 200 messages per batch with a 500ms max fetch wait.
    - Executes non-blocking unordered bulk operations into MongoDB: `bulkOps.insert()` for `CREATE`, and `bulkOps.upsert()` for `EDIT`, `REVOKE`, and `REACT`.
-   - On `BulkOperationException`, `retryBulkFailuresIndividually()` ignores duplicate key code 11000 and retries only the failed records individually without re-executing already committed elements.
-   - Persistent failures are forwarded to Dead Letter Topic `chat-messages-save-dlt` and retried via `handleDltPersistence` (`FixedBackOff(5000L, 5L)`).
+   - On `BulkOperationException`, indexed failed records are retried individually; duplicate creates are ignored. An unsuccessful individual retry propagates to Kafka rather than acknowledging a partial failure, so container retries can redeliver the batch.
+   - Persistent failures move to `chat-messages-save-dlt`. Connectivity/transient database failures retry every five seconds until recovery; other failures receive bounded retries and move to `chat-messages-save-parking` for manual inspection/replay. Both topic transfers require a successful Kafka send result.
+   - Both recovery topics retain events until explicit cleanup. Metrics and Prometheus rules expose failed persistence, failed transfers, parked records, and consumer lag. See the [recovery policy](../api/kafka-event-catalog.md#42-database-write-behind-batching--dlt-strategy).
 
 ### Trade-offs
 - **Advantages**: Sub-10ms delivery to online users; MongoDB is insulated from traffic spikes by Kafka's durable disk-backed buffer; bulk database writes minimize network round trips and indexing overhead.
 - **Disadvantages**: In extreme scenarios where MongoDB crashes simultaneously with a broker disruption, a message might appear on the recipient's screen briefly before being permanently committed to disk (mitigated by the DLT rescue consumer).
+- The two consumer groups run independently, so a WebSocket confirmation does not confirm MongoDB persistence. Missing confirmations are treated as uncertain on the frontend and reconciled by reads, without automatic mutation replay. Reactions persist in the message document, without creating PostgreSQL notification rows.
 
 ---
 
@@ -144,9 +148,11 @@ Implement end-to-end deduplication across REST, WebSocket, Kafka Consumers, and 
    - MongoDB unique index constraints handle edge cases during Write-Behind batch processing.
    - `DatabaseWriteBehindConsumer` catches `DuplicateKeyException` (code 11000) during unordered bulk operations, safely ignoring duplicates without failing the entire batch.
 4. **Kafka Consumer Deduplication (`ConsumerDeduplicationService`)**:
-   - Consumers (`ChatConsumer`, `FriendConsumer`, `UpdateMessageConsumer`, `EmailConsumer`) invoke `isDuplicate(consumerName, eventId, ttl)` using Redis key `kafka:dedup:{consumer}:{eventId}`.
-   - TTL: 10 minutes for push notifications; 24 hours for email deliveries (`AckMode.MANUAL_IMMEDIATE`).
-   - If an unrecoverable exception occurs downstream, `clearOnFailure()` evicts the key to allow subsequent retries.
+   - Consumers (`ChatConsumer`, `FriendConsumer`, `UpdateMessageConsumer`, `EmailConsumer`) invoke `executeOnce(consumerName, eventId, completedTtl, action)` using Redis key `kafka:dedup:v2:{consumer}:{eventId}`.
+   - A unique token claims a 30-second processing lease, renewed while the action runs. Busy deliveries retry; a crashed owner stops renewing so another delivery can take over after expiry.
+   - Token-checked Lua marks completion only after the action succeeds. Completed markers last 10 minutes for push and 24 hours for email; manual email acknowledgement occurs after completion. Failure releases only the current owner, preserving a replacement worker or a completed marker.
+   - Chat uses a UUID per event, distinct from the message ID, so repeated edits and reactions are not conflated. Old Avro records without an event ID are delivered without Redis deduplication.
+   - Delivery remains at least once: a crash after an external side effect but before recording completion can repeat that side effect.
 
 ---
 

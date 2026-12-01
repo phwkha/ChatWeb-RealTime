@@ -55,7 +55,15 @@ public class ChatConsumer {
     private static final String SYS_MSG_REVOKE_MESSAGE_STRING = "sys.msg.revoke_message";
     private static final String SYS_MSG_REACT_MESSAGE_STRING = "sys.msg.react_message";
 
-    @RetryableTopic(attempts = "5", backoff = @Backoff(delay = 200), sameIntervalTopicReuseStrategy = SameIntervalTopicReuseStrategy.SINGLE_TOPIC, dltStrategy = DltStrategy.NO_DLT, autoCreateTopics = "true")
+    @RetryableTopic(
+            attempts = "10",
+            backoff = @Backoff(delay = 200, multiplier = 2, maxDelay = 30000),
+            sameIntervalTopicReuseStrategy = SameIntervalTopicReuseStrategy.SINGLE_TOPIC,
+            dltStrategy = DltStrategy.NO_DLT,
+            autoCreateTopics = "true",
+            kafkaTemplate = "avroChatKafkaTemplate",
+            numPartitions = "12",
+            replicationFactor = "2")
     @KafkaListener(topics = "${spring.kafka.topic.chat.messages}", groupId = "${spring.kafka.topic.chat.messages-group-id}", containerFactory = "chatAvroListenerContainerFactory")
     public void listenChatMessages(
             @Payload ChatMessageAvro message,
@@ -67,56 +75,47 @@ public class ChatConsumer {
         String sender = message.getSender();
         String actionTypeStr = message.getActionType();
         ActionType action = parseActionType(actionTypeStr);
-        String dedupId = message.getId() + ":" + action.name();
-
-        if (dedupService.isDuplicate(CONSUMER_NAME, dedupId, DEDUP_TTL)) {
-            log.debug("Skipping duplicate WebSocket dispatch for message '{}' action '{}'", message.getId(), action);
-            return;
-        }
         log.debug("Consumed chat message (Avro) [key='{}', action='{}']: sender='{}', recipient='{}'",
                 conversationKey, action, sender, recipient);
         try {
-            ChatMessageResponse messageResponse = messageMapper.avroToResponse(message);
-            if (messageResponse == null) {
-                return;
-            }
-            Long notificationId = message.getNotificationId();
-            if (notificationId != null) {
-                messageResponse.setNotificationId(notificationId);
-            }
-
-            if (action == ActionType.CREATE) {
-                webSocketRoutingService.routeMessage(recipient, QUEUE_MESSAGES_STRING, messageResponse);
-                if (messageResponse.getMessageType() != MessageType.TYPING) {
-                    webSocketRoutingService.routeMessage(sender, QUEUE_MESSAGES_STRING, messageResponse);
-                    log.debug("Dispatched chat message to WebSocket sender '{}' and recipient '{}'", sender, recipient);
-                } else {
-                    log.debug("Dispatched typing event to WebSocket recipient '{}'", recipient);
+            dedupService.executeOnce(CONSUMER_NAME, message.getEventId(), DEDUP_TTL, () -> {
+                ChatMessageResponse messageResponse = messageMapper.avroToResponse(message);
+                if (messageResponse == null) {
+                    return;
                 }
-            } else {
-                UpdateMetadata metadata = resolveUpdateMetadata(action);
-                String actionPerformer = (message.getActionBy() != null && !message.getActionBy().isBlank())
-                        ? message.getActionBy()
-                        : sender;
-                String otherParticipant = actionPerformer.equals(sender) ? recipient : sender;
+                if (action == ActionType.CREATE) {
+                    webSocketRoutingService.routeMessage(recipient, QUEUE_MESSAGES_STRING, messageResponse);
+                    if (messageResponse.getMessageType() != MessageType.TYPING) {
+                        webSocketRoutingService.routeMessage(sender, QUEUE_MESSAGES_STRING, messageResponse);
+                        log.debug("Dispatched chat message to WebSocket sender '{}' and recipient '{}'", sender, recipient);
+                    } else {
+                        log.debug("Dispatched typing event to WebSocket recipient '{}'", recipient);
+                    }
+                } else {
+                    UpdateMetadata metadata = resolveUpdateMetadata(action);
+                    String actionPerformer = (message.getActionBy() != null && !message.getActionBy().isBlank())
+                            ? message.getActionBy()
+                            : sender;
+                    String otherParticipant = actionPerformer.equals(sender) ? recipient : sender;
 
-                SocketNotificationResponse<ChatMessageResponse> notification = SocketNotificationResponse
-                        .<ChatMessageResponse>builder()
-                        .id(notificationId)
-                        .notificationId(notificationId)
-                        .type(metadata.type())
-                        .relatedUsername(actionPerformer)
-                        .message(Translator.tolocale(metadata.messageKey()))
-                        .data(messageResponse)
-                        .build();
+                    SocketNotificationResponse<ChatMessageResponse> notification = SocketNotificationResponse
+                            .<ChatMessageResponse>builder()
+                            .type(metadata.type())
+                            .relatedUsername(actionPerformer)
+                            .message(Translator.tolocale(metadata.messageKey()))
+                            .data(messageResponse)
+                            .build();
 
-                webSocketRoutingService.routeMessage(otherParticipant, QUEUE_NOTIFICATIONS_STRING, notification);
-                log.debug(
-                        "Dispatched update notification [action='{}'] to otherParticipant '{}' (actionPerformer='{}')",
-                        action, otherParticipant, actionPerformer);
-            }
+                    webSocketRoutingService.routeMessage(otherParticipant, QUEUE_NOTIFICATIONS_STRING, notification);
+                    if (!actionPerformer.equals(otherParticipant)) {
+                        webSocketRoutingService.routeMessage(actionPerformer, QUEUE_NOTIFICATIONS_STRING, notification);
+                    }
+                    log.debug(
+                            "Dispatched update notification [action='{}'] to '{}' and '{}'",
+                            action, otherParticipant, actionPerformer);
+                }
+            });
         } catch (Exception e) {
-            dedupService.clearOnFailure(CONSUMER_NAME, dedupId);
             log.error("Failed to route WebSocket chat message for sender '{}' and recipient '{}'", sender, recipient,
                     e);
             throw new MessageProcessingException("Failed to process message in ChatConsumer", e);

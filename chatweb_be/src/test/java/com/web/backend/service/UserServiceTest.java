@@ -12,6 +12,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.support.ResourceBundleMessageSource;
@@ -27,6 +28,7 @@ import com.web.backend.config.localresolverconfig.Translator;
 import com.web.backend.controller.request.*;
 import com.web.backend.controller.response.*;
 import com.web.backend.exception.custom.*;
+import com.web.backend.kafka.producer.EmailProducer;
 import com.web.backend.mapper.UserMapper;
 import com.web.backend.model.postgres.AddressEntity;
 import com.web.backend.model.postgres.UserEntity;
@@ -47,7 +49,7 @@ class UserServiceTest {
     @Mock
     private MessageRepository messageRepository;
     @Mock
-    private EmailService emailService;
+    private EmailProducer emailKafkaProducer;
     @Mock
     private StorageService storageService;
     @Mock
@@ -121,7 +123,11 @@ class UserServiceTest {
 
         verify(valueOperations).set(contains("otp:EMAIL_CHANGE:testuser"), contains("new@example.com"), eq(5L),
                 eq(java.util.concurrent.TimeUnit.MINUTES));
-        verify(emailService).sendOtpEmail(eq("new@example.com"), eq("testuser"), anyString());
+        ArgumentCaptor<String> otp = ArgumentCaptor.forClass(String.class);
+        verify(emailKafkaProducer).sendOtpEmailTask(eq("new@example.com"), eq("testuser"), otp.capture(),
+                eq("otp:EMAIL_CHANGE:testuser"));
+        verify(valueOperations).set("otp:EMAIL_CHANGE:testuser", otp.getValue() + ":new@example.com", 5L,
+                java.util.concurrent.TimeUnit.MINUTES);
     }
 
     @Test
@@ -130,6 +136,7 @@ class UserServiceTest {
 
         assertThrows(InvalidPasswordException.class,
                 () -> userService.initiateEmailChange(activeUser, "new@example.com", "wrong_pw"));
+        verifyNoInteractions(emailKafkaProducer);
     }
 
     @Test
@@ -286,7 +293,11 @@ class UserServiceTest {
 
         verify(valueOperations).set(contains("otp:PHONE_CHANGE:testuser"), contains("0123456789"), eq(5L),
                 eq(java.util.concurrent.TimeUnit.MINUTES));
-        verify(emailService).sendOtpEmail(eq("test@example.com"), eq("testuser"), anyString());
+        ArgumentCaptor<String> otp = ArgumentCaptor.forClass(String.class);
+        verify(emailKafkaProducer).sendOtpEmailTask(eq("test@example.com"), eq("testuser"), otp.capture(),
+                eq("otp:PHONE_CHANGE:testuser"));
+        verify(valueOperations).set("otp:PHONE_CHANGE:testuser", otp.getValue() + ":0123456789", 5L,
+                java.util.concurrent.TimeUnit.MINUTES);
     }
 
     @Test
@@ -295,6 +306,7 @@ class UserServiceTest {
 
         assertThrows(InvalidPasswordException.class,
                 () -> userService.initiatePhoneChange(activeUser, "0123456789", "wrong_pw"));
+        verifyNoInteractions(emailKafkaProducer);
     }
 
     @Test
@@ -364,7 +376,11 @@ class UserServiceTest {
         verify(valueOperations).set(contains("otp:EMAIL_CHANGE:testuser"), contains("new@example.com"), eq(5L),
                 eq(java.util.concurrent.TimeUnit.MINUTES));
         verify(valueOperations).set("cooldown:resend:testuser", "1", 60L, java.util.concurrent.TimeUnit.SECONDS);
-        verify(emailService).sendOtpEmail(eq("new@example.com"), eq("testuser"), anyString());
+        ArgumentCaptor<String> otp = ArgumentCaptor.forClass(String.class);
+        verify(emailKafkaProducer).sendOtpEmailTask(eq("new@example.com"), eq("testuser"), otp.capture(),
+                eq("otp:EMAIL_CHANGE:testuser"));
+        verify(valueOperations).set("otp:EMAIL_CHANGE:testuser", otp.getValue() + ":new@example.com", 5L,
+                java.util.concurrent.TimeUnit.MINUTES);
     }
 
     @Test
@@ -372,6 +388,7 @@ class UserServiceTest {
         when(valueOperations.get("otp:EMAIL_CHANGE:testuser")).thenReturn("111111:new@example.com");
         when(redisTemplate.hasKey("cooldown:resend:testuser")).thenReturn(true);
         assertThrows(ResourceConflictException.class, () -> userService.resendEmailChangeOtp("testuser"));
+        verifyNoInteractions(emailKafkaProducer);
     }
 
     @Test
@@ -396,7 +413,27 @@ class UserServiceTest {
 
         verify(valueOperations).set(contains("otp:PHONE_CHANGE:testuser"), contains("0123456789"), eq(5L),
                 eq(java.util.concurrent.TimeUnit.MINUTES));
-        verify(emailService).sendOtpEmail(eq("test@example.com"), eq("testuser"), anyString());
+        ArgumentCaptor<String> otp = ArgumentCaptor.forClass(String.class);
+        verify(emailKafkaProducer).sendOtpEmailTask(eq("test@example.com"), eq("testuser"), otp.capture(),
+                eq("otp:PHONE_CHANGE:testuser"));
+        verify(valueOperations).set("otp:PHONE_CHANGE:testuser", otp.getValue() + ":0123456789", 5L,
+                java.util.concurrent.TimeUnit.MINUTES);
+    }
+
+    @Test
+    void resendPhoneChangeOtpUsesTheStoredEmailWhenMissingFromThePrincipal() {
+        activeUser.setEmail(null);
+        when(userRepository.findEmailByUsername("testuser")).thenReturn(Optional.of("stored@example.com"));
+        when(valueOperations.get("otp:PHONE_CHANGE:testuser")).thenReturn("111111:0123456789");
+        when(redisTemplate.hasKey("cooldown:resend:testuser")).thenReturn(false);
+
+        userService.resendPhoneChangeOtp(activeUser);
+
+        ArgumentCaptor<String> otp = ArgumentCaptor.forClass(String.class);
+        verify(emailKafkaProducer).sendOtpEmailTask(eq("stored@example.com"), eq("testuser"), otp.capture(),
+                eq("otp:PHONE_CHANGE:testuser"));
+        verify(valueOperations).set("otp:PHONE_CHANGE:testuser", otp.getValue() + ":0123456789", 5L,
+                java.util.concurrent.TimeUnit.MINUTES);
     }
 
     @Test

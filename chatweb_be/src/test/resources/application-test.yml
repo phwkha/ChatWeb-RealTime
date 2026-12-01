@@ -53,6 +53,10 @@ spring:
       email:
         email-topic: dummy
         group-id: dummy
+        broadcast-topic: test-email-broadcast-requests
+        broadcast-group-id: test-email-broadcast-dispatch-group
+        bulk-topic: test-email-bulk-messages
+        bulk-group-id: test-email-bulk-worker-group
     properties:
       schema.registry.url: mock://test-schema-registry
 
@@ -62,6 +66,12 @@ cloudinary:
   api-secret: dummy
 
 app:
+  email:
+    bulk:
+      batch-size: 200
+      publish-timeout: 20s
+      min-send-interval: 1s
+      max-rate-wait: 20s
   cors:
     allowed-origins: "http://localhost:3000"
   upload:

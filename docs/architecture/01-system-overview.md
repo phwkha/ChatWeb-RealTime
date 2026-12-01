@@ -19,7 +19,7 @@ graph TB
     end
 
     subgraph AppLayer["Application Layer"]
-        Backend["Spring Boot 3.5.x (Java 21 LTS)<br/>- Spring Security 6 (JWT + Google/Facebook OAuth2)<br/>- WebSocket STOMP Broker (/ws)<br/>- Dynamic Rate Limiter (@RateLimit Sliding Window)<br/>- Idempotency Engine (@Idempotent)<br/>- Consumer Deduplication (kafka:dedup:*)<br/>- Distributed Presence Scheduler & Zombie Cleanup<br/>- Notifications & Moderation Services"]
+        Backend["Spring Boot 3.5.x (Java 21 LTS)<br/>- Spring Security 6 (JWT + Google/Facebook OAuth2)<br/>- WebSocket STOMP Broker (/ws)<br/>- Dynamic Rate Limiter (@RateLimit Sliding Window)<br/>- Idempotency Engine (@Idempotent)<br/>- Consumer Deduplication (kafka:dedup:v2:*)<br/>- Distributed Presence Scheduler & Zombie Cleanup<br/>- Notifications & Moderation Services"]
     end
 
     subgraph EventLayer["Event Streaming & Buffer"]
@@ -85,7 +85,7 @@ graph TB
   - **Redis Cuckoo Filter Preflight**: Intercepts authentication and registration requests to test existence in $O(1)$ time in memory prior to querying PostgreSQL.
   - **Sliding Window Rate Limiter**: Method-level rate-limiting via `@RateLimit` backed by custom Redis Lua scripts.
   - **Idempotency Engine**: `@Idempotent` aspect backed by Redis distributed locks and cached `200 OK` response replay, eliminating duplicate execution caused by client network timeouts and retries.
-  - **Consumer Deduplication Engine (`ConsumerDeduplicationService`)**: Enforces exactly-once processing on the consumer side (`kafka:dedup:{consumer}:{eventId}`) across Kafka rebalances and retries.
+  - **Consumer Deduplication Engine (`ConsumerDeduplicationService`)**: Coordinates processing leases and retained completion markers (`kafka:dedup:v2:{consumer}:{eventId}`) across rebalances and retries. Completion is written after successful processing; external delivery remains at least once.
   - **Distributed Presence Debounce & Zombie Session Cleanup**:
     - Queues disconnected sessions into a Redis Sorted Set (`presence:offline_queue`) with a 5-second deadline, suppressing connection flapping during page reloads.
     - Integrates a 60-second client presence heartbeat (`UserHeartbeatScheduler`) and a 3-minute zombie session cleanup (`SessionCleanupScheduler.cleanupZombieSessions`) to gracefully handle unexpected server node crashes where `SessionDisconnectEvent` fails to trigger.
@@ -94,9 +94,9 @@ graph TB
 - 2-broker Kafka cluster operating in **KRaft (Kafka Raft Metadata)** mode, eliminating external ZooKeeper dependencies.
 - Integrated with **Confluent Schema Registry** to enforce binary **Apache Avro** schemas on critical real-time topics (`chat-messages`).
 - **Asynchronous Dual-Consumer Separation**:
-  - **Fast-Push Consumer Group** (`chat-websocket-group`): Transports the full message lifecycle (`CREATE`, `EDIT`, `REVOKE`, `REACT`) for sub-10ms delivery to online recipients over WebSocket.
+  - **Fast-Push Consumer Group** (`chat-websocket-group`): Transports the full message lifecycle (`CREATE`, `EDIT`, `REVOKE`, `REACT`) to both chat participants over WebSocket. The frontend uses the actor's matching update to complete a mutation, independently of MongoDB persistence.
   - **Write-Behind Batch Consumer Group** (`chat-save-group`): Batches inserts (`CREATE`) and upserts (`EDIT`, `REVOKE`, `REACT`) for bulk persistence into MongoDB, shielding the primary database from write spikes.
-  - **Dead Letter Topic (DLT)** (`chat-messages-save-dlt`): Isolates persistence failures for container-level retry (`FixedBackOff(5000L, 5L)`) and recovery without blocking event flow.
+  - **Dead Letter Topic (DLT)** (`chat-messages-save-dlt`): Retries transient MongoDB failures every five seconds until recovery. Other failures move to `chat-messages-save-parking` after bounded retries for manual inspection. Both topics retain records until explicit cleanup; persistence recovery runs independently of realtime delivery.
 
 ### 2.5. Polyglot Persistence Tier
 ChatWeb employs specialized data stores matched to specific storage characteristics:

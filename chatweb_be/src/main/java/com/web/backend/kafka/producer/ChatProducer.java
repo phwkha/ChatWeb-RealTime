@@ -8,6 +8,7 @@ import org.springframework.kafka.support.SendResult;
 import org.springframework.stereotype.Component;
 
 import java.util.Objects;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
 import com.web.backend.kafka.avro.ChatMessageAvro;
@@ -28,16 +29,19 @@ public class ChatProducer {
     private String systemTopic;
 
     public CompletableFuture<SendResult<String, ChatMessageAvro>> sendChatMessage(ChatMessageAvro messageChat) {
+        if (messageChat.getEventId() == null || messageChat.getEventId().isBlank()) {
+            messageChat.setEventId(UUID.randomUUID().toString());
+        }
         CompletableFuture<SendResult<String, ChatMessageAvro>> future = avroChatKafkaTemplate.send(
                 Objects.requireNonNull(chatTopic),
                 messageChat.getConversationId(),
                 messageChat);
         future.whenComplete((result, ex) -> {
             if (ex != null) {
-                log.error("Failed to publish Chat Message (Avro) to Kafka topic '{}'", chatTopic, ex);
-            } else {
-                log.debug("Published Chat Message (Avro) to Kafka topic '{}' [partition={}, offset={}]",
-                        chatTopic, result.getRecordMetadata().partition(), result.getRecordMetadata().offset());
+                log.error(
+                        "Failed to publish Chat Message (Avro) to Kafka topic '{}' [messageId={}, action={}, eventId={}]",
+                        chatTopic, messageChat.getId(), messageChat.getActionType(),
+                        messageChat.getEventId(), ex);
             }
         });
         return future;

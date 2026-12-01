@@ -15,6 +15,12 @@ import com.web.backend.service.UserServiceDetail;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.security.oauth2.client.OAuth2ClientAutoConfiguration;
 import org.springframework.boot.autoconfigure.security.oauth2.client.servlet.OAuth2ClientWebSecurityAutoConfiguration;
@@ -219,4 +225,17 @@ class MessageControllerTest {
                                 .andExpect(jsonPath("$.code").value(200))
                                 .andExpect(jsonPath("$.data.content[0].sender").value("system"));
         }
+        @ParameterizedTest
+        @ValueSource(strings = {"edit", "revoke", "reaction"})
+        void formerHttpMutationRoutesNoLongerInvokeTheService(String action) throws Exception {
+                var request = action.equals("edit") ? put("/api/messages/edit")
+                                : action.equals("revoke") ? delete("/api/messages/revoke")
+                                : post("/api/messages/reaction");
+                var result = mockMvc.perform(request.principal(mockAuth).contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"messageId\":\"message\",\"recipient\":\"otheruser\",\"newContent\":\"edited\"}"))
+                                .andReturn();
+                assertThat(result.getHandler()).isNull();
+                verifyNoInteractions(messageService);
+        }
+
 }

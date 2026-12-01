@@ -1,6 +1,9 @@
 package com.web.backend.controller.websocket;
 
 import com.web.backend.controller.request.ChatMessageRequest;
+import com.web.backend.controller.request.EditMessageRequest;
+import com.web.backend.controller.request.RevokeMessageRequest;
+import com.web.backend.controller.request.ReactionRequest;
 import com.web.backend.controller.request.MessageSystemRequest;
 import com.web.backend.controller.request.WorldChatRequest;
 import com.web.backend.model.postgres.UserEntity;
@@ -53,4 +56,38 @@ public class ChatController {
                 request.getRecipient());
         chatService.sendPrivateMessage(senderUsername, request);
     }
+
+    @MessageMapping("/chat/editMessage")
+    public void editMessage(@Payload @Valid EditMessageRequest request, Authentication authentication) {
+
+        UserEntity userPrincipal = (UserEntity) authentication.getPrincipal();
+        String senderUsername = userPrincipal.getUsername();
+
+        log.debug("STOMP edit message received: sender='{}', recipient='{}'", senderUsername,
+                request.getRecipient());
+        chatService.editMessage(authentication.getName(), request);
+    }
+
+    @MessageMapping("/chat/revokeMessage")
+    public void revokeMessage(@Payload @Valid RevokeMessageRequest request, Authentication authentication) {
+
+        UserEntity userPrincipal = (UserEntity) authentication.getPrincipal();
+        String senderUsername = userPrincipal.getUsername();
+
+        log.debug("STOMP revoke message received: sender='{}', recipient='{}'", senderUsername,
+                request.getRecipient());
+        chatService.revokeMessage(authentication.getName(), request);
+    }
+
+    @MessageMapping("/chat/reactToMessage")
+    public void reactToMessage(@Payload @Valid ReactionRequest request, Authentication authentication) {
+
+        UserEntity userPrincipal = (UserEntity) authentication.getPrincipal();
+        String senderUsername = userPrincipal.getUsername();
+
+        log.debug("STOMP react to message received: sender='{}', recipient='{}'", senderUsername,
+                request.getRecipient());
+        chatService.reactToMessage(authentication.getName(), request);
+    }
+
 }

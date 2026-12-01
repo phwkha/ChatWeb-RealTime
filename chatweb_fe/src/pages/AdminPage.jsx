@@ -135,7 +135,7 @@ const SECTION_META = {
   ],
   email: [
     "Email hệ thống",
-    "Gửi email văn bản trực tiếp từ hệ thống đến người dùng.",
+    "Gửi email văn bản cho một người hoặc tất cả tài khoản đang hoạt động.",
   ],
   broadcast: [
     "Thông báo toàn hệ thống",
@@ -255,6 +255,9 @@ function AdminPage() {
   const [filters, setFilters] = useState(DEFAULT_FILTERS);
   const [onlineOnly, setOnlineOnly] = useState(false);
   const [emailForm, setEmailForm] = useState(EMPTY_EMAIL);
+  const [emailAudience, setEmailAudience] = useState("individual");
+  const [emailSending, setEmailSending] = useState(false);
+  const emailSubmittingRef = useRef(false);
   const [announcements, setAnnouncements] = useState([]);
   const [announcementCursor, setAnnouncementCursor] = useState(null);
   const [announcementHasMore, setAnnouncementHasMore] = useState(false);
@@ -912,12 +915,29 @@ function AdminPage() {
 
   const sendEmail = async (event) => {
     event.preventDefault();
-    const response = await run(
-      "email-send",
-      () => adminApi.sendEmail(emailForm),
-      "Email đã được đưa vào hàng đợi gửi.",
-    );
-    if (response) setEmailForm(EMPTY_EMAIL);
+    if (emailSubmittingRef.current) return;
+    emailSubmittingRef.current = true;
+    setEmailSending(true);
+    try {
+      const sendToAll = emailAudience === "all";
+      if (sendToAll && !(await confirm({
+        title: "Gửi email cho tất cả người dùng",
+        message: "Email sẽ được gửi riêng đến các tài khoản đang hoạt động có địa chỉ email hợp lệ.",
+        confirmText: "Gửi email",
+        cancelText: "Hủy",
+      }))) return;
+      const response = await run(
+        "email-send",
+        () => sendToAll
+          ? adminApi.sendEmailToAll({ subject: emailForm.subject, text: emailForm.text })
+          : adminApi.sendEmail(emailForm),
+        sendToAll ? "Đã tiếp nhận yêu cầu gửi email hàng loạt." : "Email đã được đưa vào hàng đợi gửi.",
+      );
+      if (response) setEmailForm(EMPTY_EMAIL);
+    } finally {
+      emailSubmittingRef.current = false;
+      setEmailSending(false);
+    }
   };
   const sendAnnouncement = (event) => {
     event.preventDefault();
@@ -1110,7 +1130,9 @@ function AdminPage() {
             <EmailSection
               form={emailForm}
               setForm={setEmailForm}
-              busy={busy}
+              audience={emailAudience}
+              setAudience={setEmailAudience}
+              sending={emailSending}
               onSubmit={sendEmail}
             />
           )}
@@ -1884,7 +1906,7 @@ function RolesSection({
   );
 }
 
-function EmailSection({ form, setForm, busy, onSubmit }) {
+function EmailSection({ form, setForm, audience, setAudience, sending, onSubmit }) {
   return (
     <section className="admin-section admin-email-section">
       <form className="admin-panel admin-form" onSubmit={onSubmit}>
@@ -1894,22 +1916,32 @@ function EmailSection({ form, setForm, busy, onSubmit }) {
           </span>
           <small>EMAIL HỆ THỐNG</small>
           <h2>Soạn email</h2>
-          <p>Nhập thông tin người nhận và nội dung cần gửi.</p>
+          <p>Gửi cho một người hoặc tất cả tài khoản đang hoạt động có email hợp lệ.</p>
         </header>
         <label>
+          Phạm vi gửi
+          <select value={audience} onChange={(event) => setAudience(event.target.value)} disabled={sending}>
+            <option value="individual">Một người dùng</option>
+            <option value="all">Tất cả người dùng đang hoạt động</option>
+          </select>
+        </label>
+        {audience === "individual" && <label>
           Người nhận
           <input
             type="email"
             required
+            disabled={sending}
             value={form.to}
             onChange={(event) => setForm({ ...form, to: event.target.value })}
             placeholder="user@example.com"
           />
-        </label>
+        </label>}
         <label>
           Tiêu đề
           <input
             required
+            disabled={sending}
+            maxLength={audience === "all" ? 255 : undefined}
             value={form.subject}
             onChange={(event) =>
               setForm({ ...form, subject: event.target.value })
@@ -1921,6 +1953,8 @@ function EmailSection({ form, setForm, busy, onSubmit }) {
           <textarea
             rows="11"
             required
+            disabled={sending}
+            maxLength={audience === "all" ? 50000 : undefined}
             value={form.text}
             onChange={(event) => setForm({ ...form, text: event.target.value })}
           />
@@ -1928,10 +1962,10 @@ function EmailSection({ form, setForm, busy, onSubmit }) {
         <div className="admin-form-actions">
           <button
             className="admin-primary-button"
-            disabled={busy === "email-send"}
+            disabled={sending}
           >
             <ChatIcon name="send" size={15} />
-            {busy === "email-send" ? "Đang gửi..." : "Gửi email"}
+            {sending ? "Đang gửi yêu cầu..." : audience === "all" ? "Gửi cho tất cả người dùng" : "Gửi email"}
           </button>
         </div>
       </form>

@@ -110,12 +110,17 @@ Provides self-service profile updates, credential management, language selection
 | `POST` | `/api/users/address` | Adds a new address entry. |
 | `PUT` | `/api/users/address/{addressId}` | Updates an existing address. |
 | `DELETE` | `/api/users/address/{addressId}` | Deletes an address entry. |
-| `POST` | `/api/users/initiate-email-change` | Initiates email address update; sends verification OTP to the new email. |
+| `POST` | `/api/users/initiate-email-change` | Initiates email address update; publishes an OTP email task to Kafka for the new email. |
 | `POST` | `/api/users/verify-email-change` | Validates OTP and completes email update (re-indexes Redis Cuckoo Filter). |
-| `POST` | `/api/users/resend-email-verification` | Resends verification OTP for pending email update. |
-| `POST` | `/api/users/initiate-phone-change` | Initiates phone number update. |
+| `POST` | `/api/users/resend-email-verification` | Publishes a new OTP email task to Kafka for the pending email update. |
+| `POST` | `/api/users/initiate-phone-change` | Initiates phone number update; publishes an OTP task to Kafka for delivery to the user's current email. |
 | `POST` | `/api/users/verify-phone-change` | Validates OTP and updates phone number. |
-| `POST` | `/api/users/resend-phone-change-verification` | Resends verification OTP for pending phone update. |
+| `POST` | `/api/users/resend-phone-change-verification` | Publishes a new OTP email task to Kafka for the pending phone update. |
+
+Queued OTP emails are checked against their current Redis state before each SMTP attempt. Expired,
+consumed, cancelled, or replaced codes are skipped. This check also applies to registration and
+password-reset emails. See [email dispatch](kafka-event-catalog.md#43-unified-email-dispatch) for
+SMTP timeouts, retry behavior, and handling of legacy tasks.
 
 ---
 
@@ -154,9 +159,13 @@ Provides self-service profile updates, credential management, language selection
 | `GET` | `/api/messages/system` | Cursor-paginated list of active system announcements (`?cursor=&size=20`). |
 | `GET` | `/api/messages/{id}` | Fetches detailed metadata for an individual message. Rate limit: 60 req/min. |
 | `POST` | `/api/messages/mark-as-read` | Atomic read receipt watermark upsert (`MarkReadRequest`). Updates MongoDB `$max`, evicts Redis cache, and dispatches real-time Kafka event. Rate limit: 30 req/min. |
-| `POST` | `/api/messages/reaction` | Adds or updates an emoji reaction on a message (`ReactionRequest`). Rate limit: 30 req/min. |
-| `PUT` | `/api/messages/edit` | Edits message text content (`EditMessageRequest`). Rate limit: 20 req/min. |
-| `DELETE` | `/api/messages/revoke` | Revokes a message (`RevokeMessageRequest`). Soft deletion in MongoDB. Rate limit: 20 req/min. |
+
+Message edits, revocations and reactions use WebSocket endpoints in
+[the STOMP specification](websocket-stomp-spec.md#34-edit-revoke-and-react-same-flow-as-new-chat-messages).
+Their HTTP mutation routes have been removed.
+The frontend sends these commands over STOMP and waits for the matching consumer update before
+completing the action. An unconfirmed result is reconciled through `GET /api/messages/{id}`;
+history, search, read receipts, and uploads retain their existing HTTP flows.
 
 #### Specific Request & Response Schemas:
 
@@ -168,38 +177,12 @@ Provides self-service profile updates, credential management, language selection
   ```
   *(Note: `conversationId` is resolved server-side from the authenticated user and sender).*
 
-- **Reaction Request (`ReactionRequest`)**:
-  ```json
-  {
-    "messageId": "65e52b121f938b29c8e1a456",
-    "recipient": "bob_smith",
-    "reactionType": "HEART"
-  }
-  ```
-  *Allowed `reactionType`*: `LIKE`, `HEART`, `LAUGH`, `SAD`, `ANGRY`. Passing `reactionType: null` **removes** the user's reaction from the message.
-
-- **Edit Message Request (`EditMessageRequest`)**:
-  ```json
-  {
-    "messageId": "65e52b121f938b29c8e1a456",
-    "recipient": "bob_smith",
-    "newContent": "Updated text message content"
-  }
-  ```
-
-- **Revoke Message Request (`RevokeMessageRequest`)**:
-  ```json
-  {
-    "messageId": "65e52b121f938b29c8e1a456",
-    "recipient": "bob_smith"
-  }
-  ```
 
 ---
 
 ### 2.6. Persistent In-App Notifications (`/api/notifications`)
 
-Manages stored user notifications (friend activity, message updates, and system alerts).
+Manages stored friendship notifications. Historical reaction notifications remain readable; new reactions are delivered only as chat updates and are not stored as notifications.
 
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
@@ -280,7 +263,21 @@ Restricted to administrative personnel. Standard system roles are **`USER`** and
 
 | Method | Endpoint | Authority | Description |
 | :--- | :--- | :--- | :--- |
-| `POST` | `/api/admin/emails/send` | `ADMIN_SEND_EMAIL` | Dispatches individual email directly via `EmailService`. Requires `ADMIN_SEND_EMAIL` authority. |
+| `POST` | `/api/admin/emails/send` | `ADMIN_SEND_EMAIL` | Submits an individual text email via `AdminService` and `EmailProducer` to Kafka topic `email-messages`; `EmailConsumer` performs SMTP delivery. |
+| `POST` | `/api/admin/emails/send-all` | `ADMIN_SEND_EMAIL` | Submits a broadcast request through `BulkEmailProducer`. Consumers page through active users and distribute individual deliveries across backend instances. Requires `X-Idempotency-Key`. |
+
+The request remains `{ "to": "user@example.com", "subject": "...", "text": "..." }`, and the response
+remains HTTP 200 with `ApiResponse<Void>`. The handler returns after submitting the publish attempt;
+it currently does not wait for broker acknowledgment or SMTP delivery. A later asynchronous publish
+failure is logged by the producer. See [email dispatch](kafka-event-catalog.md#43-unified-email-dispatch)
+for the consumer and retry policy.
+
+The bulk request is `{ "subject": "...", "text": "..." }`, without a `to` field. Limits are 255
+characters for subject and 50,000 for text. It also returns HTTP 200 with `ApiResponse<Void>` after the
+publish attempt is submitted, without waiting for broker acknowledgement or SMTP. It targets `ACTIVE`
+accounts with valid email addresses at page-read time. This endpoint provides no delivery count or
+campaign status; see [bulk email dispatch](kafka-event-catalog.md#44-administrative-bulk-email) for
+pagination, shared consumer groups, retry, and rate-limit behavior.
 
 ---
 

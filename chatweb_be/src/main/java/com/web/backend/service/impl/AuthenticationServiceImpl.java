@@ -157,7 +157,7 @@ public class AuthenticationServiceImpl implements AuthenticationService {
         String redisKey = REGISTER_STRING + createUserRequest.getEmail();
         redisTemplate.opsForValue().set(redisKey, Objects.requireNonNull(data), 5, TimeUnit.MINUTES);
 
-        emailKafkaProducer.sendOtpEmailTask(createUserRequest.getEmail(), createUserRequest.getUsername(), otp);
+        emailKafkaProducer.sendOtpEmailTask(createUserRequest.getEmail(), createUserRequest.getUsername(), otp, redisKey);
 
         log.info("User '{}' initiated registration [email='{}']", createUserRequest.getUsername(),
                 createUserRequest.getEmail());
@@ -373,7 +373,7 @@ public class AuthenticationServiceImpl implements AuthenticationService {
 
         redisTemplate.opsForValue().set(redisKey, redisValue, expirationMinutes, TimeUnit.MINUTES);
 
-        emailKafkaProducer.sendOtpEmailTask(targetEmail, user.getUsername(), otp);
+        emailKafkaProducer.sendOtpEmailTask(targetEmail, user.getUsername(), otp, redisKey);
     }
 
     @Override
@@ -452,7 +452,7 @@ public class AuthenticationServiceImpl implements AuthenticationService {
             redisTemplate.opsForValue().set(redisKey, Objects.requireNonNull(data), expirationMinutes,
                     TimeUnit.MINUTES);
             redisTemplate.opsForValue().set(cooldownKey, ONE_STRING, 60, TimeUnit.SECONDS);
-            emailKafkaProducer.sendOtpEmailTask(data.getEmail(), data.getUsername(), otp);
+            emailKafkaProducer.sendOtpEmailTask(data.getEmail(), data.getUsername(), otp, redisKey);
             log.info("Resent registration OTP for user '{}' to email '{}'", data.getUsername(), data.getEmail());
             return;
         }
@@ -566,15 +566,8 @@ public class AuthenticationServiceImpl implements AuthenticationService {
 
         redisTemplate.opsForValue().set(redisKey, newValue, expirationMinutes, TimeUnit.MINUTES);
 
-        String usernameForMail = identifier;
-
-        if (type == OtpType.PASSWORD_RESET) {
-            Optional<UserEntity> u = userRepository.findByEmail(identifier);
-            if (u.isPresent())
-                usernameForMail = u.get().getUsername();
-        }
         redisTemplate.opsForValue().set(cooldownKey, ONE_STRING, 60, TimeUnit.SECONDS);
-        emailKafkaProducer.sendOtpEmailTask(emailToSend, usernameForMail, newOtp);
+        emailKafkaProducer.sendOtpEmailTask(emailToSend, identifier, newOtp, redisKey);
         log.info("Resent {} OTP to '{}'", type, emailToSend);
     }
 

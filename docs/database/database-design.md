@@ -249,7 +249,7 @@ Redis Stack serves as the ultra-fast distributed coordinating fabric across all 
 
 | Key Pattern | Data Structure | TTL | Purpose & Usage |
 | :--- | :--- | :--- | :--- |
-| `kafka:dedup:{consumer}:{eventId}` | **String** | **10m** (`chat_push`, `friend_push`, `message_push_update`) / **24h** (`email`) | Set via `SETNX` (`"COMPLETED"`) in `ConsumerDeduplicationService` to prevent duplicate Kafka event processing across rebalances and retries. |
+| `kafka:dedup:v2:{consumer}:{eventId}` | **String** | **30s** processing lease, renewed while working; **10m** completed push / **24h** completed email | `SETNX` claims a unique processing token. Token-checked Lua writes `COMPLETED` only after processing succeeds, or releases the owning claim on failure. |
 | `online_users` | **Sorted Set (ZSet)** | Persistent | Holds usernames of currently online users. `score` = Epoch timestamp of latest ping/connect. |
 | `online_users_count` | **Hash** | Persistent | Field: `username`, Value: integer count of active WebSocket tabs/sessions. |
 | `presence:offline_queue` | **Sorted Set (ZSet)** | Transient | Distributed debounce queue. `score` = Epoch timestamp deadline (`now + 5000ms`). Polled by `SessionCleanupScheduler`. |
@@ -266,6 +266,7 @@ Redis Stack serves as the ultra-fast distributed coordinating fabric across all 
 | `rt:{token}` | **Serialized Object** | **7 days** | Stores `RefreshTokenData` (UUID, username, `tokenVersion`) for token rotation and validation. |
 | `rt_grace:{token}` | **String / Object** | **15 seconds** | Short grace period window caching the new token pair during silent refresh to allow in-flight concurrent requests. |
 | `register:{email}` | **Serialized Object** | **5 minutes** | Temporary registration cache storing pending user details and verification OTP. |
+| `email:bulk:smtp-rate` | **String** | Configured minimum send interval (`.env.example`: **1 second**) | Atomic cluster-wide permit for starting bulk SMTP attempts. Shared by all backend instances; independent of OTP dispatch. |
 | `otp:{OtpType}:{identifier}` | **String** | **5 minutes** | Stores 6-digit OTP code (`OtpType`: `EMAIL_CHANGE`, `PASSWORD_RESET`, `PHONE_CHANGE`, `DEVICE_VERIFICATION`). |
 | `otp:{OtpType}:{identifier}:attempts` | **String (Counter)** | **5 minutes** | Tracks OTP verification attempts (max 5) before invalidating the code. |
 | `cooldown:resend:{identifier}` | **String** | **60 seconds** | Cooldown throttle preventing rapid repeated requests for OTP resends. |

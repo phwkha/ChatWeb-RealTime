@@ -11,6 +11,8 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import org.springframework.kafka.support.SendResult;
 
 @Component
 @RequiredArgsConstructor
@@ -22,27 +24,48 @@ public class EmailProducer {
     @Value("${spring.kafka.topic.email.email-topic}")
     private String emailTopic;
 
-    public void sendOtpEmailTask(String to, String name, String otp) {
-        log.debug("Dispatching OTP email task to Kafka for recipient '{}'", to);
-        EmailPayload event = EmailPayload.createOtpEvent(to, name, otp);
-        kafkaTemplate.send(Objects.requireNonNull(emailTopic), event).whenComplete((result, ex) -> {
+    public CompletableFuture<SendResult<String, Object>> sendOtpEmailTask(
+            String to, String name, String otp, String otpRedisKey) {
+
+        EmailPayload event = EmailPayload.createOtpEvent(to, name, otp, otpRedisKey);
+
+        CompletableFuture<SendResult<String, Object>> future = kafkaTemplate.send(Objects.requireNonNull(emailTopic),
+                event);
+
+        future.whenComplete((result, ex) -> {
             if (ex != null) {
-                log.error("Failed to publish OTP email task to Kafka topic '{}' for recipient '{}'", emailTopic, to, ex);
+                log.error("Failed to publish OTP email task '{}': {}",
+                        event.eventId(), ex.getClass().getSimpleName());
             } else {
-                log.debug("Published OTP email task to Kafka topic '{}' for recipient '{}' [offset={}]", emailTopic, to, result.getRecordMetadata().offset());
+                log.debug("Published OTP email task '{}' [offset={}]",
+                        event.eventId(),
+                        result.getRecordMetadata().offset());
             }
         });
+
+        return future;
     }
 
-    public void sendTextEmailTask(String to, String subject, String content) {
-        log.debug("Dispatching text email task to Kafka for recipient '{}'", to);
+    public CompletableFuture<SendResult<String, Object>> sendTextEmailTask(
+            String to, String subject, String content) {
+
         EmailPayload event = EmailPayload.createTextEvent(to, subject, content);
-        kafkaTemplate.send(Objects.requireNonNull(emailTopic), event).whenComplete((result, ex) -> {
+
+        CompletableFuture<SendResult<String, Object>> future = kafkaTemplate.send(Objects.requireNonNull(emailTopic),
+                event);
+
+        future.whenComplete((result, ex) -> {
             if (ex != null) {
-                log.error("Failed to publish text email task to Kafka topic '{}' for recipient '{}'", emailTopic, to, ex);
+                log.error("Failed to publish text email task '{}': {}",
+                        event.eventId(), ex.getClass().getSimpleName());
             } else {
-                log.debug("Published text email task to Kafka topic '{}' for recipient '{}' [offset={}]", emailTopic, to, result.getRecordMetadata().offset());
+                log.debug("Published text email task '{}' [offset={}]",
+                        event.eventId(),
+                        result.getRecordMetadata().offset());
             }
         });
+
+        return future;
     }
+
 }

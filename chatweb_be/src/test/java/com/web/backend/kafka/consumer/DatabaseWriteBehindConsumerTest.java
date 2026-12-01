@@ -11,6 +11,8 @@ import java.util.List;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -43,6 +45,7 @@ class DatabaseWriteBehindConsumerTest {
     @BeforeEach
     void setUp() {
         bulkOps = mock(BulkOperations.class);
+
     }
 
     @Test
@@ -148,5 +151,103 @@ class DatabaseWriteBehindConsumerTest {
         consumer.handleDltPersistence(reactMsg);
 
         verify(mongoTemplate).upsert(any(Query.class), any(Update.class), eq(ChatMessage.class));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "alice", "bob" })
+    void persistsReactionsInTheMessageDocument(String actor) {
+        ChatMessageAvro event = reactionEvent(actor);
+        prepareReaction(event);
+
+        consumer.handleDbPersistence(List.of(event));
+
+        var update = org.mockito.ArgumentCaptor.forClass(Update.class);
+        verify(bulkOps).upsert(any(Query.class), update.capture());
+        var fields = (org.bson.Document) update.getValue().getUpdateObject().get("$set");
+        org.assertj.core.api.Assertions.assertThat(fields.get("reactions")).isEqualTo(java.util.Map.of(actor, "HEART"));
+        org.assertj.core.api.Assertions.assertThat(fields.get("isReacted")).isEqualTo(true);
+        verify(bulkOps).execute();
+    }
+
+    @Test
+    void removingAReactionPersistsTheOtherRemainingReactions() {
+        ChatMessageAvro event = reactionEvent("alice");
+        event.setReactions(java.util.Map.of("bob", "LIKE"));
+        event.setIsReacted(true);
+        prepareReaction(event);
+
+        consumer.handleDbPersistence(List.of(event));
+
+        var update = org.mockito.ArgumentCaptor.forClass(Update.class);
+        verify(bulkOps).upsert(any(Query.class), update.capture());
+        var fields = (org.bson.Document) update.getValue().getUpdateObject().get("$set");
+        org.assertj.core.api.Assertions.assertThat(fields.get("reactions")).isEqualTo(java.util.Map.of("bob", "LIKE"));
+        org.assertj.core.api.Assertions.assertThat(fields.get("isReacted")).isEqualTo(true);
+    }
+
+    @Test
+    void removingTheLastReactionClearsTheMapAndFlag() {
+        ChatMessageAvro event = reactionEvent("alice");
+        event.setReactions(java.util.Map.of());
+        event.setIsReacted(false);
+        prepareReaction(event);
+
+        consumer.handleDbPersistence(List.of(event));
+
+        var update = org.mockito.ArgumentCaptor.forClass(Update.class);
+        verify(bulkOps).upsert(any(Query.class), update.capture());
+        var fields = (org.bson.Document) update.getValue().getUpdateObject().get("$set");
+        org.assertj.core.api.Assertions.assertThat(fields.get("reactions")).isEqualTo(java.util.Map.of());
+        org.assertj.core.api.Assertions.assertThat(fields.get("isReacted")).isEqualTo(false);
+    }
+
+    @Test
+    void mongoFailurePropagatesForKafkaRetry() {
+        ChatMessageAvro event = reactionEvent("alice");
+        prepareReaction(event);
+        var unavailable = new org.springframework.dao.DataAccessResourceFailureException("MongoDB unavailable");
+        when(bulkOps.execute()).thenThrow(unavailable);
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> consumer.handleDbPersistence(List.of(event)))
+                .isSameAs(unavailable);
+    }
+
+    @Test
+    void dltRecoveryPersistsReactionsInTheMessageDocument() {
+        ChatMessageAvro event = reactionEvent("alice");
+        prepareReaction(event);
+
+        consumer.handleDltPersistence(event);
+
+        var update = org.mockito.ArgumentCaptor.forClass(Update.class);
+        verify(mongoTemplate).upsert(any(Query.class), update.capture(), eq(ChatMessage.class));
+        var fields = (org.bson.Document) update.getValue().getUpdateObject().get("$set");
+        org.assertj.core.api.Assertions.assertThat(fields.get("reactions")).isEqualTo(java.util.Map.of("alice", "HEART"));
+    }
+
+    private ChatMessageAvro reactionEvent(String actor) {
+        ChatMessageAvro event = new ChatMessageAvro();
+        event.setId("message-1");
+        event.setEventId("event-1");
+        event.setMessageType(MessageType.CHAT.name());
+        event.setActionType(ActionType.REACT.name());
+        event.setSender("alice");
+        event.setRecipient("bob");
+        event.setActionBy(actor);
+        event.setReactions(java.util.Map.of(actor, "HEART"));
+        event.setIsReacted(true);
+        return event;
+    }
+
+    private void prepareReaction(ChatMessageAvro event) {
+        ChatMessage entity = new ChatMessage();
+        entity.setId(event.getId());
+        entity.setSender(event.getSender());
+        entity.setRecipient(event.getRecipient());
+        entity.setReactions(event.getReactions());
+        entity.setReacted(event.getIsReacted());
+        when(messageMapper.toEntity(event)).thenReturn(entity);
+        org.mockito.Mockito.lenient().when(mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED, ChatMessage.class))
+                .thenReturn(bulkOps);
     }
 }

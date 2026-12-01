@@ -5,6 +5,7 @@ import com.web.backend.controller.response.UserSummaryResponse;
 import com.web.backend.model.postgres.RoleEntity;
 import com.web.backend.model.postgres.UserEntity;
 import com.web.backend.repository.projection.UserAvatarProjection;
+import com.web.backend.repository.projection.EmailRecipientProjection;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -22,6 +23,19 @@ import java.util.List;
 import java.util.Optional;
 
 public interface UserRepository extends JpaRepository<UserEntity, Long>, JpaSpecificationExecutor<UserEntity> {
+
+    @Query("SELECT COALESCE(MAX(u.id), 0) FROM UserEntity u")
+    long findMaxUserId();
+
+    @Query("""
+            SELECT new com.web.backend.repository.projection.EmailRecipientProjection(u.id, u.email)
+            FROM UserEntity u
+            WHERE u.id > :afterId AND u.id <= :upperId AND u.userStatus = :status
+              AND u.email IS NOT NULL AND TRIM(u.email) <> ''
+            ORDER BY u.id
+            """)
+    List<EmailRecipientProjection> findEmailRecipients(@Param("afterId") long afterId,
+            @Param("upperId") long upperId, @Param("status") UserStatus status, Pageable pageable);
 
     Optional<UserEntity> findByUsername(String username);
 

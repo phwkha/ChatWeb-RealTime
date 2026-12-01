@@ -1,5 +1,9 @@
 package com.web.backend.kafka.consumer;
 
+import static org.mockito.ArgumentMatchers.nullable;
+import java.time.Duration;
+import com.web.backend.exception.custom.MessageProcessingException;
+
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -14,6 +18,8 @@ import static org.mockito.Mockito.when;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -55,16 +61,26 @@ class ChatConsumerTest {
                 ResourceBundleMessageSource messageSource = mock(ResourceBundleMessageSource.class);
                 lenient().when(messageSource.getMessage(anyString(), any(), any())).thenReturn("Mocked Notification");
                 Translator.setStaticMessageSource(messageSource);
+        lenient().doAnswer(invocation -> {
+            invocation.getArgument(3, ConsumerDeduplicationService.EventAction.class).run();
+            return true;
+        }).when(dedupService).executeOnce(
+                anyString(),
+                nullable(String.class),
+                any(Duration.class),
+                any(ConsumerDeduplicationService.EventAction.class));
         }
 
         @Test
         void testListenChatMessages_CreateAction_RoutesToQueueMessages() throws Exception {
                 ChatMessageAvro message = new ChatMessageAvro();
                 message.setId("msg1");
+                message.setEventId("event-1");
                 message.setSender("userA");
                 message.setRecipient("userB");
                 message.setContent("Hello World");
                 message.setActionType(ActionType.CREATE.name());
+                message.setNotificationId(999L);
 
                 ChatMessageResponse response = ChatMessageResponse.builder()
                                 .id("msg1")
@@ -79,12 +95,15 @@ class ChatConsumerTest {
 
                 verify(webSocketRoutingService).routeMessage("userB", "/queue/messages", response);
                 verify(webSocketRoutingService).routeMessage("userA", "/queue/messages", response);
+                var json = new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(response);
+                org.assertj.core.api.Assertions.assertThat(json.has("notificationId")).isFalse();
         }
 
         @Test
         void testListenChatMessages_CreateAction_Typing_RoutesOnlyToRecipient() throws Exception {
                 ChatMessageAvro message = new ChatMessageAvro();
                 message.setId("msg1");
+                message.setEventId("event-1");
                 message.setSender("userA");
                 message.setRecipient("userB");
                 message.setContent("typing");
@@ -110,6 +129,7 @@ class ChatConsumerTest {
         void testListenChatMessages_NullAction_DefaultsToCreateAndRoutesToQueueMessages() throws Exception {
                 ChatMessageAvro message = new ChatMessageAvro();
                 message.setId("msg1");
+                message.setEventId("event-1");
                 message.setSender("userA");
                 message.setRecipient("userB");
                 message.setContent("Hello World");
@@ -134,6 +154,7 @@ class ChatConsumerTest {
         void testListenChatMessages_EditAction_RoutesToQueueNotifications() throws Exception {
                 ChatMessageAvro message = new ChatMessageAvro();
                 message.setId("msg1");
+                message.setEventId("event-1");
                 message.setSender("userA");
                 message.setRecipient("userB");
                 message.setContent("Edited Content");
@@ -156,13 +177,16 @@ class ChatConsumerTest {
                                 argThat((SocketNotificationResponse<?> notif) -> notif
                                                 .getType() == NotificationsType.EDIT_MESSAGE
                                                 && "userA".equals(notif.getRelatedUsername())));
-                verify(webSocketRoutingService, never()).routeMessage(eq("userA"), anyString(), any());
+                verify(webSocketRoutingService).routeMessage(eq("userA"), eq("/queue/notifications"),
+                                argThat((SocketNotificationResponse<?> notif) -> notif.getId() == null
+                                                && notif.getNotificationId() == null));
         }
 
         @Test
         void testListenChatMessages_RevokeAction_RoutesToQueueNotifications() throws Exception {
                 ChatMessageAvro message = new ChatMessageAvro();
                 message.setId("msg1");
+                message.setEventId("event-1");
                 message.setSender("userA");
                 message.setRecipient("userB");
                 message.setContent("");
@@ -184,18 +208,22 @@ class ChatConsumerTest {
                                 argThat((SocketNotificationResponse<?> notif) -> notif
                                                 .getType() == NotificationsType.REVOKE_MESSAGE
                                                 && "userA".equals(notif.getRelatedUsername())));
-                verify(webSocketRoutingService, never()).routeMessage(eq("userA"), anyString(), any());
+                verify(webSocketRoutingService).routeMessage(eq("userA"), eq("/queue/notifications"),
+                                argThat((SocketNotificationResponse<?> notif) -> notif.getId() == null
+                                                && notif.getNotificationId() == null));
         }
 
         @Test
         void testListenChatMessages_ReactAction_RoutesToQueueNotifications() throws Exception {
                 ChatMessageAvro message = new ChatMessageAvro();
                 message.setId("msg1");
+                message.setEventId("event-1");
                 message.setSender("userA");
                 message.setRecipient("userB");
                 message.setActionType(ActionType.REACT.name());
                 message.setActionBy("userB");
                 message.setNotificationId(999L);
+                message.setReactions(java.util.Map.of("userB", "HEART"));
 
                 ChatMessageResponse response = ChatMessageResponse.builder()
                                 .id("msg1")
@@ -208,21 +236,26 @@ class ChatConsumerTest {
 
                 chatConsumer.listenChatMessages(message, "conv_key");
 
-                org.junit.jupiter.api.Assertions.assertEquals(999L, response.getNotificationId());
+                var json = new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(response);
+                org.assertj.core.api.Assertions.assertThat(json.has("notificationId")).isFalse();
+                org.assertj.core.api.Assertions.assertThat(json.path("id").asText()).isEqualTo("msg1");
 
                 verify(webSocketRoutingService).routeMessage(eq("userA"), eq("/queue/notifications"),
                                 argThat((SocketNotificationResponse<?> notif) -> notif
                                                 .getType() == NotificationsType.REACT_MESSAGE
-                                                && Long.valueOf(999L).equals(notif.getId())
-                                                && Long.valueOf(999L).equals(notif.getNotificationId())
+                                                && notif.getId() == null
+                                                && notif.getNotificationId() == null
                                                 && "userB".equals(notif.getRelatedUsername())));
-                verify(webSocketRoutingService, never()).routeMessage(eq("userB"), anyString(), any());
+                verify(webSocketRoutingService).routeMessage(eq("userB"), eq("/queue/notifications"),
+                                argThat((SocketNotificationResponse<?> notif) -> notif.getId() == null
+                                                && notif.getNotificationId() == null));
         }
 
         @Test
         void testListenChatMessages_NullActionBy_DefaultsToSender() throws Exception {
                 ChatMessageAvro message = new ChatMessageAvro();
                 message.setId("msg1");
+                message.setEventId("event-1");
                 message.setSender("userA");
                 message.setRecipient("userB");
                 message.setContent("Edited Content");
@@ -245,17 +278,20 @@ class ChatConsumerTest {
                                 argThat((SocketNotificationResponse<?> notif) -> notif
                                                 .getType() == NotificationsType.EDIT_MESSAGE
                                                 && "userA".equals(notif.getRelatedUsername())));
-                verify(webSocketRoutingService, never()).routeMessage(eq("userA"), anyString(), any());
+                verify(webSocketRoutingService).routeMessage(eq("userA"), eq("/queue/notifications"),
+                                argThat((SocketNotificationResponse<?> notif) -> notif.getId() == null
+                                                && notif.getNotificationId() == null));
         }
 
         @Test
         void testListenChatMessages_DuplicateMessage_Skipped() throws Exception {
                 ChatMessageAvro message = new ChatMessageAvro();
                 message.setId("msg1");
+                message.setEventId("event-1");
                 message.setActionType(ActionType.CREATE.name());
 
-                when(dedupService.isDuplicate(eq("chat_push"), eq("msg1:CREATE"), any(java.time.Duration.class)))
-                                .thenReturn(true);
+                when(dedupService.executeOnce(eq("chat_push"), eq("event-1"), any(Duration.class), any(ConsumerDeduplicationService.EventAction.class)))
+                                .thenReturn(false);
 
                 chatConsumer.listenChatMessages(message, "conv_key");
 
@@ -263,9 +299,10 @@ class ChatConsumerTest {
         }
 
         @Test
-        void testListenChatMessages_RoutingException_ClearsDedupKey() throws Exception {
+        void testListenChatMessages_RoutingException_PropagatesForRetry() throws Exception {
                 ChatMessageAvro message = new ChatMessageAvro();
                 message.setId("msg1");
+                message.setEventId("event-1");
                 message.setSender("userA");
                 message.setRecipient("userB");
                 message.setActionType(ActionType.CREATE.name());
@@ -280,9 +317,95 @@ class ChatConsumerTest {
                 doThrow(new RuntimeException("Simulated WS error"))
                                 .when(webSocketRoutingService).routeMessage(eq("userB"), eq("/queue/messages"), any());
 
-                assertThrows(com.web.backend.exception.custom.MessageProcessingException.class,
+                assertThrows(MessageProcessingException.class,
                                 () -> chatConsumer.listenChatMessages(message, "conv_key"));
 
-                verify(dedupService).clearOnFailure("chat_push", "msg1:CREATE");
+                verify(dedupService).executeOnce(eq("chat_push"), eq("event-1"),
+                        any(Duration.class), any(ConsumerDeduplicationService.EventAction.class));
         }
+
+        @ParameterizedTest
+        @ValueSource(strings = { "userA", "userB" })
+        void reactionUpdatesReachBothParticipantsDirectlyWithoutNotificationIds(String actor) throws Exception {
+                ChatMessageAvro event = reactionEvent(actor);
+                ChatMessageResponse response = mapReactionResponse(event);
+                String recipient = actor.equals("userA") ? "userB" : "userA";
+                chatConsumer.listenChatMessages(event, "conv_key");
+
+                var peerPayload = org.mockito.ArgumentCaptor.forClass(Object.class);
+                var actorPayload = org.mockito.ArgumentCaptor.forClass(Object.class);
+                var order = org.mockito.Mockito.inOrder(webSocketRoutingService);
+                order.verify(webSocketRoutingService).routeMessage(eq(recipient), eq("/queue/notifications"), peerPayload.capture());
+                order.verify(webSocketRoutingService).routeMessage(eq(actor), eq("/queue/notifications"), actorPayload.capture());
+                var peerUpdate = (SocketNotificationResponse<?>) peerPayload.getValue();
+                var actorUpdate = (SocketNotificationResponse<?>) actorPayload.getValue();
+                org.assertj.core.api.Assertions.assertThat(peerUpdate.getId()).isNull();
+                org.assertj.core.api.Assertions.assertThat(peerUpdate.getNotificationId()).isNull();
+                org.assertj.core.api.Assertions.assertThat(peerUpdate.getData()).isSameAs(response);
+                var json = new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(response);
+                org.assertj.core.api.Assertions.assertThat(json.has("notificationId")).isFalse();
+                org.assertj.core.api.Assertions.assertThat(actorUpdate.getId()).isNull();
+                org.assertj.core.api.Assertions.assertThat(actorUpdate.getNotificationId()).isNull();
+                var actorResponse = (ChatMessageResponse) actorUpdate.getData();
+                org.assertj.core.api.Assertions.assertThat(actorResponse.getReactions()).containsEntry(actor, "HEART");
+                org.assertj.core.api.Assertions.assertThat(actorUpdate.getRelatedUsername()).isEqualTo(actor);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = { "userA", "userB" })
+        void removingAReactionNotifiesBothParticipantsWithoutCreatingANotification(String actor) throws Exception {
+                ChatMessageAvro event = reactionEvent(actor);
+                String other = actor.equals("userA") ? "userB" : "userA";
+                event.setReactions(java.util.Map.of(other, "LIKE"));
+                event.setIsReacted(true);
+                mapReactionResponse(event);
+
+                chatConsumer.listenChatMessages(event, "conv_key");
+
+                for (String user : java.util.List.of(actor, other)) {
+                        verify(webSocketRoutingService).routeMessage(eq(user), eq("/queue/notifications"),
+                                        argThat((SocketNotificationResponse<?> update) -> update.getId() == null
+                                                        && update.getNotificationId() == null
+                                                        && ((ChatMessageResponse) update.getData()).getReactions().containsKey(other)));
+                }
+        }
+
+
+        @Test
+        void reactionWebsocketFailurePropagatesForKafkaRetry() throws Exception {
+                ChatMessageAvro event = reactionEvent("userA");
+                mapReactionResponse(event);
+                org.mockito.Mockito.doThrow(new IllegalStateException("WebSocket unavailable")).doNothing()
+                                .when(webSocketRoutingService).routeMessage(eq("userB"), eq("/queue/notifications"), any());
+
+                assertThrows(MessageProcessingException.class, () -> chatConsumer.listenChatMessages(event, "conv_key"));
+                chatConsumer.listenChatMessages(event, "conv_key");
+
+                verify(webSocketRoutingService, org.mockito.Mockito.times(2)).routeMessage(eq("userB"), eq("/queue/notifications"),
+                                argThat((SocketNotificationResponse<?> update) -> update.getNotificationId() == null));
+                verify(webSocketRoutingService).routeMessage(eq("userA"), eq("/queue/notifications"), any());
+                org.assertj.core.api.Assertions.assertThat(event.getNotificationId()).isNull();
+        }
+
+        private ChatMessageAvro reactionEvent(String actor) {
+                ChatMessageAvro event = new ChatMessageAvro();
+                event.setId("msg1");
+                event.setEventId("event-1");
+                event.setSender("userA");
+                event.setRecipient("userB");
+                event.setActionType(ActionType.REACT.name());
+                event.setActionBy(actor);
+                event.setIsReacted(true);
+                event.setReactions(java.util.Map.of(actor, "HEART"));
+                return event;
+        }
+
+        private ChatMessageResponse mapReactionResponse(ChatMessageAvro event) {
+                ChatMessageResponse response = ChatMessageResponse.builder().id(event.getId())
+                                .sender(event.getSender()).recipient(event.getRecipient())
+                                .isReacted(event.getIsReacted()).reactions(event.getReactions()).build();
+                when(messageMapper.avroToResponse(event)).thenReturn(response);
+                return response;
+        }
+
 }

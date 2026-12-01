@@ -231,6 +231,7 @@ services:
       - "127.0.0.1:9090:9090"
     volumes:
       - ./chatweb_be/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+      - ./chatweb_be/prometheus/chat-persistence-alerts.yml:/etc/prometheus/chat-persistence-alerts.yml:ro
       - prometheus_data:/prometheus
     networks:
       - default
@@ -310,6 +311,12 @@ services:
 
       USERNAME_EMAIL: ${USERNAME_EMAIL}
       PASSWORD_EMAIL: ${PASSWORD_EMAIL}
+      MAIL_SMTP_CONNECTION_TIMEOUT_MS: ${MAIL_SMTP_CONNECTION_TIMEOUT_MS}
+      MAIL_SMTP_READ_TIMEOUT_MS: ${MAIL_SMTP_READ_TIMEOUT_MS}
+      MAIL_SMTP_WRITE_TIMEOUT_MS: ${MAIL_SMTP_WRITE_TIMEOUT_MS}
+      BULK_EMAIL_BATCH_SIZE: ${BULK_EMAIL_BATCH_SIZE}
+      BULK_EMAIL_PUBLISH_TIMEOUT: ${BULK_EMAIL_PUBLISH_TIMEOUT}
+      BULK_EMAIL_MIN_SEND_INTERVAL: ${BULK_EMAIL_MIN_SEND_INTERVAL}
 
       CLOUDINARY_NAME: ${CLOUDINARY_NAME}
       CLOUDINARY_API_KEY: ${CLOUDINARY_API_KEY}

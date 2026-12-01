@@ -155,6 +155,32 @@ describe('useNotifications', () => {
     expect(showToast).not.toHaveBeenCalled()
   })
 
+  it.each([null, 999])('keeps realtime reactions out of notifications with notificationId=%s', async (notificationId) => {
+    const playSound = vi.fn()
+    const showToast = vi.fn()
+    const { result } = renderHook(() => useNotifications({
+      enabled: true,
+      currentUser: { username: 'alice' },
+      playNotificationSound: playSound,
+      showToast,
+    }))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+
+    act(() => {
+      expect(result.current.handleRealtimeNotification({
+        type: 'REACT_MESSAGE',
+        notificationId,
+        relatedUsername: 'bob',
+        data: { id: 'message-1', sender: 'alice', recipient: 'bob', reactions: { bob: 'HEART' } },
+      })).toBeNull()
+    })
+
+    expect(result.current.notifications).toEqual(mockInitialNotifications)
+    expect(result.current.unreadCount).toBe(1)
+    expect(playSound).not.toHaveBeenCalled()
+    expect(showToast).not.toHaveBeenCalled()
+  })
+
   it('sets unreadCount even when getNotifications fails on mount', async () => {
     vi.spyOn(notificationApi, 'getNotifications').mockRejectedValueOnce(new Error('500 Internal Server Error'))
     vi.spyOn(notificationApi, 'getUnreadNotificationCount').mockResolvedValueOnce(4)

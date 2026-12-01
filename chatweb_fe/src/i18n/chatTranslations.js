@@ -1,5 +1,6 @@
 export const CHAT_TRANSLATIONS = {
   vi: {
+    messageActionUnconfirmed: 'Chưa xác nhận được thay đổi. Hãy kiểm tra lại tin nhắn trước khi thử lại.', messageActionInProgress: 'Tin nhắn này đang được cập nhật. Vui lòng đợi.',
     appName: 'ChatWeb', search: 'Tìm kiếm', searchPeople: 'Tìm bạn mới...', searchConversations: 'Tìm cuộc trò chuyện...', conversations: 'Cuộc trò chuyện',
     friends: 'Bạn bè', friendsPageBody: 'Tìm kiếm, quản lý bạn bè và lời mời kết bạn.', requests: 'Lời mời', world: 'Thông báo thế giới', worldShort: 'Thế giới',
     all: 'Tất cả', online: 'Đang hoạt động', offline: 'Ngoại tuyến', typing: 'đang nhập...', rateLimitActive: 'Tạm khóa gửi tin',
@@ -103,6 +104,7 @@ export const CHAT_TRANSLATIONS = {
     messageUser: 'Nhắn tin',
   },
   en: {
+    messageActionUnconfirmed: 'The update could not be confirmed. Check the message before trying again.', messageActionInProgress: 'This message is being updated. Please wait.',
     appName: 'ChatWeb', search: 'Search', searchPeople: 'Find new people...', searchConversations: 'Search conversations...', conversations: 'Conversations',
     friends: 'Friends', friendsPageBody: 'Find and manage friends and friend requests.', requests: 'Requests', world: 'World announcements', worldShort: 'World',
     all: 'All', online: 'Active now', offline: 'Offline', typing: 'is typing...', rateLimitActive: 'Messaging temporarily locked',
@@ -206,6 +208,7 @@ export const CHAT_TRANSLATIONS = {
     messageUser: 'Message',
   },
   ja: {
+    messageActionUnconfirmed: '変更を確認できませんでした。再試行する前にメッセージを確認してください。', messageActionInProgress: 'このメッセージは更新中です。しばらくお待ちください。',
     appName: 'ChatWeb', search: '検索', searchPeople: '新しい友達を探す...', searchConversations: 'チャットを検索...', conversations: 'チャット',
     friends: '友達', friendsPageBody: '友達と友達リクエストの検索と管理。', requests: 'リクエスト', world: 'ワールド通知', worldShort: 'ワールド',
     all: 'すべて', online: 'オンライン', offline: 'オフライン', typing: '入力中...', rateLimitActive: '送信が一時的に制限されています',

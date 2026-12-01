@@ -35,6 +35,9 @@ spring:
     properties:
       mail:
         smtp:
+          connectiontimeout: ${MAIL_SMTP_CONNECTION_TIMEOUT_MS}
+          timeout: ${MAIL_SMTP_READ_TIMEOUT_MS}
+          writetimeout: ${MAIL_SMTP_WRITE_TIMEOUT_MS}
           auth: true
           starttls:
             enable: true
@@ -54,6 +57,10 @@ spring:
       email:
         email-topic: email-messages
         group-id: email-worker-group
+        broadcast-topic: email-broadcast-requests
+        broadcast-group-id: email-broadcast-dispatch-group
+        bulk-topic: email-bulk-messages
+        bulk-group-id: email-bulk-worker-group
       friend:
         friend-topic: friend-notifications
         friend-group-id: friend-websocket-group
@@ -112,6 +119,12 @@ app:
       max-size: 5242880
     max-size-video: 20971520
     max-size-image: 20971520
+  email:
+    bulk:
+      batch-size: ${BULK_EMAIL_BATCH_SIZE}
+      publish-timeout: ${BULK_EMAIL_PUBLISH_TIMEOUT}
+      min-send-interval: ${BULK_EMAIL_MIN_SEND_INTERVAL}
+      max-rate-wait: 20s
   admin:
     default-password: ${APP_ADMIN_DEFAULT_PASSWORD:Admin@123Seeder!}
 

@@ -37,7 +37,15 @@ public class UpdateMessageConsumer {
     private static final String QUEUE_NOTIFICATIONS_STRING = "/queue/notifications";
     private static final String SYS_MSG_STATUS_MESSAGE_STRING = "sys.msg.status_message";
 
-    @RetryableTopic(attempts = "5", backoff = @Backoff(delay = 500), sameIntervalTopicReuseStrategy = SameIntervalTopicReuseStrategy.SINGLE_TOPIC, dltStrategy = DltStrategy.NO_DLT, autoCreateTopics = "true")
+    @RetryableTopic(
+            attempts = "10",
+            backoff = @Backoff(delay = 500, multiplier = 2, maxDelay = 30000),
+            sameIntervalTopicReuseStrategy = SameIntervalTopicReuseStrategy.SINGLE_TOPIC,
+            dltStrategy = DltStrategy.NO_DLT,
+            autoCreateTopics = "true",
+            kafkaTemplate = "kafkaTemplate",
+            numPartitions = "6",
+            replicationFactor = "2")
     @KafkaListener(topics = "${spring.kafka.topic.update-message.update}", groupId = "${spring.kafka.topic.update-message.group-id}", containerFactory = "jsonKafkaListenerContainerFactory")
     public void handleMessageUpdates(UpdateMessagePayload updateEvent) {
         if (updateEvent == null || updateEvent.updateEvent() == null) {
@@ -50,11 +58,6 @@ public class UpdateMessageConsumer {
 
     private void processStatusUpdate(UpdateMessagePayload updateEvent) {
 
-        if (dedupService.isDuplicate(CONSUMER_NAME, updateEvent.eventId(), DEDUP_TTL)) {
-            log.debug("Skipping duplicate WebSocket dispatch for update message '{}'", updateEvent.eventId());
-            return;
-        }
-
         ReadReceiptResponse receiptData = extractReadReceiptData(updateEvent);
         if (receiptData == null || receiptData.getConversationId() == null || receiptData.getReader() == null) {
             log.warn("Invalid read receipt status update event: {}", updateEvent);
@@ -66,20 +69,21 @@ public class UpdateMessageConsumer {
         String sender = receiptData.getSender();
 
         try {
-            SocketNotificationResponse<ReadReceiptResponse> notification = SocketNotificationResponse
-                    .<ReadReceiptResponse>builder()
-                    .type(NotificationsType.STATUS_MESSAGE)
-                    .relatedUsername(reader)
-                    .message(Translator.tolocale(SYS_MSG_STATUS_MESSAGE_STRING))
-                    .data(receiptData)
-                    .build();
+            dedupService.executeOnce(CONSUMER_NAME, updateEvent.eventId(), DEDUP_TTL, () -> {
+                SocketNotificationResponse<ReadReceiptResponse> notification = SocketNotificationResponse
+                        .<ReadReceiptResponse>builder()
+                        .type(NotificationsType.STATUS_MESSAGE)
+                        .relatedUsername(reader)
+                        .message(Translator.tolocale(SYS_MSG_STATUS_MESSAGE_STRING))
+                        .data(receiptData)
+                        .build();
 
-            if (sender != null) {
-                webSocketRoutingService.routeMessage(sender, QUEUE_NOTIFICATIONS_STRING, notification);
-                log.debug("Dispatched read receipt notification to sender '{}' for conv '{}'", sender, convId);
-            }
+                if (sender != null) {
+                    webSocketRoutingService.routeMessage(sender, QUEUE_NOTIFICATIONS_STRING, notification);
+                    log.debug("Dispatched read receipt notification to sender '{}' for conv '{}'", sender, convId);
+                }
+            });
         } catch (Exception e) {
-            dedupService.clearOnFailure(CONSUMER_NAME, updateEvent.eventId());
             log.error("Failed to route read receipt WebSocket notification for conv '{}'", convId, e);
             throw new MessageProcessingException("Failed to process message in UpdateMessageConsumer", e);
         }

@@ -1,5 +1,9 @@
 package com.web.backend.kafka.consumer;
 
+import static org.mockito.Mockito.when;
+import static org.mockito.ArgumentMatchers.nullable;
+import java.time.Duration;
+
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -47,6 +51,14 @@ class FriendConsumerTest {
         ResourceBundleMessageSource messageSource = mock(ResourceBundleMessageSource.class);
         lenient().when(messageSource.getMessage(anyString(), any(), any())).thenReturn("Mocked Notification Message");
         Translator.setStaticMessageSource(messageSource);
+        lenient().doAnswer(invocation -> {
+            invocation.getArgument(3, ConsumerDeduplicationService.EventAction.class).run();
+            return true;
+        }).when(dedupService).executeOnce(
+                anyString(),
+                nullable(String.class),
+                any(Duration.class),
+                any(ConsumerDeduplicationService.EventAction.class));
     }
 
     @Test
@@ -167,7 +179,7 @@ class FriendConsumerTest {
     }
 
     @Test
-    void testListenFriendNotifications_RetryAfterRoutingFailure_PurelyStatelessAndIdempotent() throws Exception {
+    void testListenFriendNotifications_RetryAfterRoutingFailure_RunsActionAgain() throws Exception {
         FriendPayload payload = FriendPayload.builder()
                 .notificationId(101L)
                 .senderUsername("sender_user")
@@ -191,7 +203,8 @@ class FriendConsumerTest {
                 eq("/queue/notifications"),
                 any()
         );
-        verify(dedupService).clearOnFailure("friend_push", payload.eventId());
+        verify(dedupService, times(2)).executeOnce(eq("friend_push"), eq(payload.eventId()),
+                any(Duration.class), any(ConsumerDeduplicationService.EventAction.class));
     }
 
     @Test
@@ -203,8 +216,8 @@ class FriendConsumerTest {
                 .recipientType(NotificationsType.FRIEND_REQUEST)
                 .build();
 
-        org.mockito.Mockito.when(dedupService.isDuplicate(eq("friend_push"), eq(payload.eventId()), any(java.time.Duration.class)))
-                .thenReturn(true);
+        when(dedupService.executeOnce(eq("friend_push"), eq(payload.eventId()), any(Duration.class), any(ConsumerDeduplicationService.EventAction.class)))
+                .thenReturn(false);
 
         friendConsumer.listenFriendNotifications(payload);
 

@@ -11,10 +11,13 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -34,6 +37,8 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContext;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.kafka.KafkaException;
+import org.springframework.kafka.support.SendResult;
 
 import com.web.backend.common.AuthProvider;
 import com.web.backend.common.GenderType;
@@ -43,6 +48,8 @@ import com.web.backend.controller.request.AddressRequest;
 import com.web.backend.controller.request.AdminCreateUserRequest;
 import com.web.backend.controller.request.AdminSearchUserRequest;
 import com.web.backend.controller.request.AdminUpdateUserRequest;
+import com.web.backend.controller.request.EmailRequest;
+import com.web.backend.controller.request.BulkEmailRequest;
 import com.web.backend.controller.response.AddressResponse;
 import com.web.backend.controller.response.PageResponse;
 import com.web.backend.controller.response.UserDetailResponse;
@@ -51,6 +58,8 @@ import com.web.backend.controller.response.UserSummaryResponse;
 import com.web.backend.exception.custom.AccessForbiddenException;
 import com.web.backend.exception.custom.ResourceConflictException;
 import com.web.backend.exception.custom.ResourceNotFoundException;
+import com.web.backend.kafka.producer.EmailProducer;
+import com.web.backend.kafka.producer.BulkEmailProducer;
 import com.web.backend.mapper.UserMapper;
 import com.web.backend.model.postgres.AddressEntity;
 import com.web.backend.model.postgres.RoleEntity;
@@ -84,6 +93,10 @@ class AdminServiceTest {
     private ZSetOperations<String, Object> zSetOperations;
     @Mock
     private CuckooFilterService cuckooFilterService;
+    @Mock
+    private EmailProducer emailKafkaProducer;
+    @Mock
+    private BulkEmailProducer bulkEmailProducer;
 
     @InjectMocks
     private AdminServiceImpl adminService;
@@ -102,6 +115,59 @@ class AdminServiceTest {
         activeUser.setUserStatus(UserStatus.ACTIVE);
 
         SecurityContextHolder.clearContext();
+    }
+
+    @Test
+    void sendEmailPublishesATextTaskWithoutWaitingForSmtpOrBrokerConfirmation() {
+        EmailRequest request = new EmailRequest();
+        request.setTo("recipient@example.com");
+        request.setSubject("Subject");
+        request.setText("Content");
+        CompletableFuture<SendResult<String, Object>> publication = new CompletableFuture<>();
+        when(emailKafkaProducer.sendTextEmailTask("recipient@example.com", "Subject", "Content"))
+                .thenReturn(publication);
+
+        assertTimeoutPreemptively(Duration.ofSeconds(1),
+                () -> adminService.sendEmail(request));
+
+        assertThat(publication).isNotDone();
+        verify(emailKafkaProducer).sendTextEmailTask("recipient@example.com", "Subject", "Content");
+    }
+
+    @Test
+    void bulkRequestOnlyPublishesAndDoesNotWaitForConfirmation() {
+        var request = new BulkEmailRequest();
+        request.setSubject("Notice");
+        request.setText("Body");
+        var publication = new CompletableFuture<SendResult<String, Object>>();
+        when(bulkEmailProducer.sendBroadcastEmailTask("Notice", "Body")).thenReturn(publication);
+        assertTimeoutPreemptively(Duration.ofSeconds(1), () -> adminService.sendEmailToAll(request));
+        assertThat(publication).isNotDone();
+        verify(bulkEmailProducer).sendBroadcastEmailTask("Notice", "Body");
+        org.mockito.Mockito.verifyNoInteractions(userRepository, emailKafkaProducer);
+    }
+
+    @Test
+    void bulkRequestPropagatesAnImmediateProducerFailure() {
+        var request = new BulkEmailRequest();
+        request.setSubject("Notice");
+        request.setText("Body");
+        var failure = new KafkaException("Publish rejected");
+        when(bulkEmailProducer.sendBroadcastEmailTask("Notice", "Body")).thenThrow(failure);
+        assertThatThrownBy(() -> adminService.sendEmailToAll(request)).isSameAs(failure);
+    }
+
+    @Test
+    void sendEmailPropagatesAnImmediateProducerFailure() {
+        EmailRequest request = new EmailRequest();
+        request.setTo("recipient@example.com");
+        request.setSubject("Subject");
+        request.setText("Content");
+        var failure = new KafkaException("Producer unavailable");
+        when(emailKafkaProducer.sendTextEmailTask("recipient@example.com", "Subject", "Content"))
+                .thenThrow(failure);
+
+        assertThatThrownBy(() -> adminService.sendEmail(request)).isSameAs(failure);
     }
 
     @Test
