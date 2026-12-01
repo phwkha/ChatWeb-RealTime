@@ -23,6 +23,12 @@ public class KafkaTopicConfig {
     @Value("${spring.kafka.topic.email.email-topic}")
     private String emailTopic;
 
+    @Value("${spring.kafka.topic.email.broadcast-topic}")
+    private String emailBroadcastTopic;
+
+    @Value("${spring.kafka.topic.email.bulk-topic}")
+    private String bulkEmailTopic;
+
     @Value("${spring.kafka.topic.friend.friend-topic}")
     private String friendTopic;
 
@@ -57,6 +63,22 @@ public class KafkaTopicConfig {
     public NewTopic emailTopicBean() {
         return TopicBuilder.name(emailTopic)
                 .partitions(3)
+                .replicas(2)
+                .build();
+    }
+
+    @Bean
+    public NewTopic emailBroadcastTopicBean() {
+        return TopicBuilder.name(emailBroadcastTopic)
+                .partitions(3)
+                .replicas(2)
+                .build();
+    }
+
+    @Bean
+    public NewTopic bulkEmailTopicBean() {
+        return TopicBuilder.name(bulkEmailTopic)
+                .partitions(6)
                 .replicas(2)
                 .build();
     }

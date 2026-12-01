@@ -7,6 +7,13 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class PayloadTest {
+    @Test
+    void bulkPageContextSurvivesJsonRoundTrip() throws Exception {
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var event = new BulkEmailPayload("broadcast", "Notice", "Body", 200, 500L);
+        assertEquals(event, mapper.readValue(mapper.writeValueAsString(event), BulkEmailPayload.class));
+    }
+
 
     @Test
     void emailPayload_NullOrBlankEventId_GeneratesUuid() {

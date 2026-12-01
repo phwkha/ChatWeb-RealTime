@@ -43,6 +43,7 @@ The documentation suite is structured into three specialized domains:
   - [Frontend mutation lifecycle and verification](api/websocket-stomp-spec.md#frontend-lifecycle): Pending actions, scoped errors, timeout/disconnect reconciliation, automated tests, and live checks.
 - ⚡ **[Kafka Event Catalog & Avro Specifications](api/kafka-event-catalog.md)**: Cluster topology (2 KRaft brokers, Confluent Schema Registry), complete topic catalog, Apache Avro schema (`ChatMessageAvro.avsc`), `@RetryableTopic` backoff, batch Write-Behind, and Dead Letter Topic (`chat-messages-save-dlt`) fault recovery.
   - [Email dispatch and verification](api/kafka-event-catalog.md#43-unified-email-dispatch): SMTP timeouts, OTP freshness, retry behavior, and the decision to keep email delivery without a DLT.
+  - [Administrative bulk email](api/kafka-event-catalog.md#44-administrative-bulk-email): Consumer-side pagination, shared delivery groups, stable task IDs, and cluster-wide SMTP throttling.
 - 🌐 **[REST API Overview & Integration Guide](api/rest-api-overview.md)**: Standard envelope format (`ApiResponse<T>`), idempotency headers (`X-Idempotency-Key`), error structures, Swagger UI integration, and exhaustive endpoint catalogs across Auth, Users, Search, Friends, Messages, Media Uploads, Notifications, User Reports, Admin Moderation, Roles, and Administration.
 
 ---

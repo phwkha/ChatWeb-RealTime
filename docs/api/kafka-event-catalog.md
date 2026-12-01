@@ -28,6 +28,8 @@ This document catalogs all Apache Kafka topics, binary serialization contracts (
 | **`chat-system-messages`** | 6 | 2 | **JSON** (`SystemMessage`) | `system-websocket-group-${random.uuid}` (Dynamic fan-out per node) | 2 | Broadcasts both administrative announcements (`ANNOUNCEMENT`) and user world chat messages (`WORLD_CHAT`) across cluster nodes to `/topic/public`. |
 | **`message-update`** | 6 | 2 | **JSON** (`UpdateMessagePayload`) | `message-update-group-id` | 2 | Exclusively dispatches conversation read watermark sync events (`UpdateMessageType.STATUS` / `ReadReceiptResponse`). |
 | **`email-messages`** | 3 | 2 | **JSON** (`EmailPayload`) | `email-worker-group` | 1 | Asynchronously delivers all application OTP emails (registration, password reset, email/phone changes, including resends) and individual administrative text emails. |
+| **`email-broadcast-requests`** | 3 | 2 | **JSON** (`BulkEmailPayload`) | `email-broadcast-dispatch-group` | 1 per instance | Reads a bounded page of active users and publishes individual email tasks plus the next-page request. |
+| **`email-bulk-messages`** | 6 | 2 | **JSON** (`EmailPayload`, `TEXT`) | `email-bulk-worker-group` | 2 per instance | Sends individual administrative bulk emails, sharing work and a Redis SMTP rate limit across instances. |
 | **`friend-notifications`**| 6 | 2 | **JSON** (`FriendPayload`) | `friend-websocket-group` | 2 | Pushes real-time friend invitation and acceptance notifications to `/user/queue/notifications`. |
 
 ---
@@ -199,8 +201,10 @@ this live broker check.
 
 ### 4.3. Unified Email Dispatch
 
-Application email producers submit tasks to `email-messages`; only `EmailConsumer` calls the SMTP
-`EmailService`:
+OTP and individual administrative email tasks use `email-messages`; `EmailConsumer` calls the SMTP
+`EmailService`. Bulk administrative delivery uses separate topics and `BulkEmailConsumer`, described
+in section 4.4. `EmailProducer` handles OTP and individual emails; `BulkEmailProducer` handles bulk
+requests and individual bulk tasks. Both share `kafkaTemplate` and `EmailService`:
 
 | Entry point | Dispatch path | Payload type |
 | --- | --- | --- |
@@ -285,3 +289,92 @@ The SMTP stall test opens only a local test socket. Other SMTP success/failure p
 email is delivered to an external server. These checks do not run a live Kafka broker or wait through
 the retry-topic schedule. For a disposable deployment check, use the existing retry/error logs to
 verify the configured attempt limit and `NO_DLT` behavior; it does not provide a post-exhaustion queue.
+
+### 4.4. Administrative Bulk Email
+
+`POST /api/admin/emails/send-all` accepts `{ "subject": "...", "text": "..." }` with
+`ADMIN_SEND_EMAIL` and the existing `X-Idempotency-Key` header. Subject is limited to 255 characters;
+text is limited to 50,000 characters. `AdminService` calls
+`BulkEmailProducer.sendBroadcastEmailTask(subject, text)` and returns HTTP 200 without querying users or
+awaiting broker acknowledgement/SMTP. As with individual email, an asynchronous initial publish
+failure can only be logged after that response. The existing request idempotency cache lasts five
+minutes; a new request key represents a new broadcast and can deliberately email the same users again.
+
+```text
+HTTP → AdminService → BulkEmailProducer → email-broadcast-requests
+                                      ↓
+                          BulkEmailConsumer.consumeBroadcastTask()
+                           → email-bulk-messages → BulkEmailConsumer.consumeEmailTask() → EmailService → SMTP
+                           → next page on email-broadcast-requests
+```
+
+`BulkEmailPayload` carries `broadcastId`, `subject`, `content`, `afterUserId`, and nullable `upperUserId`.
+Both stages are methods on the same `BulkEmailConsumer` bean, with separate Kafka listeners, group
+IDs, concurrency, retry topics, and deduplication namespaces.
+The first page starts at zero and reads the current maximum user ID. Continuations carry that upper
+bound, so later registrations do not extend an ongoing page chain. Initial-page retries can reread the
+bound before the first page completes. Eligibility is evaluated when each page is read, not as a
+transactional snapshot of all users: only `ACTIVE` users with nonblank email are selected, regardless
+of role. Addresses failing the existing email validation constraints are skipped. Status/email changes
+after task publication do not revoke tasks already queued for SMTP.
+
+Each page selects at most 200 `(id, email)` projections by `id > afterUserId AND id <= upperUserId`,
+without loading full user entities or using offset pagination. The dispatch consumer publishes one
+`TEXT` task per valid recipient and waits for their Kafka confirmations before publishing and awaiting
+the next-page task. A short/empty page ends the chain. Each invocation handles only one page, keeping
+large broadcasts out of a single long-running listener call. Both listeners use a factory that polls one
+record at a time with a five-minute max poll interval and `auto.offset.reset=earliest` for groups
+without committed offsets.
+
+Bulk email tasks have stable IDs/keys `{broadcastId}:{userId}`. Dispatch pages use dedup namespace
+`email_broadcast` and key `{broadcastId}:{afterUserId}`; delivery uses namespace `email_bulk_send`.
+Both retain completed markers for 24 hours through the shared `ConsumerDeduplicationService`. Failed
+publication/SMTP leaves the delivery unacknowledged and releases its claim; failed commits retain
+completion. Partial publication can replay tasks with the same IDs. This provides at-least-once
+processing, not exactly-once SMTP: crashes between sending and marking completion, or replays after
+the dedup TTL, can still duplicate external delivery.
+
+All backend instances must share the configured group IDs and Redis. The six delivery partitions and
+concurrency two allow three backend instances to run up to six main-topic delivery consumers. Extra
+instances beyond that main-topic capacity wait for assignments. Broadcast page records use
+`broadcastId` as their Kafka key; delivery keys vary per recipient to distribute SMTP work. Retry topics
+retain their source topic's partition count. Both stages retain the email policy of 10 attempts spaced
+30 seconds apart and `NO_DLT`; there is no campaign table, scheduler, progress API, or bulk recovery queue.
+
+`BulkEmailRateLimiter` uses one atomic Redis permit key, `email:bulk:smtp-rate`, to space bulk SMTP
+attempt starts across all instances. Redis failures stop the send and enter retry. The example minimum
+interval of one second applies to the whole cluster, not one second per instance. This protects the configured
+send rate; it is not a daily-provider quota tracker. Separate queues keep bulk traffic out of the OTP
+consumer backlog, while the producer connection and SMTP account remain shared.
+
+Bulk settings are declared in `application-dev.yml` and `application-prod.yml`. Java placeholders,
+profile environment placeholders, and Compose forwarding contain no fallback values. Supply these
+environment variables; `.env.example` provides example values:
+
+| Required environment variable | Example value | Meaning |
+| --- | --- | --- |
+| `BULK_EMAIL_BATCH_SIZE` | `200` | Users queried per page, from 1 to 500. |
+| `BULK_EMAIL_PUBLISH_TIMEOUT` | `20s` | Page publication/confirmation budget, from 1ms to 1 minute. A synchronous `KafkaTemplate.send` can additionally be bounded by the shared producer's `max.block.ms`. |
+| `BULK_EMAIL_MIN_SEND_INTERVAL` | `1s` | Minimum interval between bulk SMTP attempt starts across the cluster. |
+
+`app.email.bulk.max-rate-wait` is explicitly set to `20s` in each profile. Topic names and group IDs
+are also explicitly declared there. The test profile supplies its own values. Missing settings fail
+application startup rather than silently using Java defaults.
+
+The limiter uses the configured budget for permit contention before entering retry; Redis operations
+remain subject to the Redis client's own timeouts. Tune throughput to the
+SMTP account's actual capacity. Queued records also remain subject to the broker's configured retention.
+The new topics require the existing two-broker replication setup; no database migration is required.
+
+Focused verification:
+
+```sh
+./mvnw test -Dtest=BulkEmailConsumerDispatchTest,BulkEmailConsumerTest,BulkEmailRateLimiterTest,BulkEmailProducerTest,EmailProducerTest,AdminServiceTest,AdminEmailControllerTest,EmailRecipientRepositoryTest,KafkaConfigTest,KafkaTopicConfigTest,PayloadTest,ConsumerDeduplicationIntegrationTest
+```
+
+Tests cover bounded active-user queries, stable keys/page context, Kafka confirmation ordering, partial
+publication failures, continuation failures, timeouts, shared Redis rate limiting, and two consumer
+objects retrying/deduplicating against real Redis. SMTP and Kafka publications are mocked. To verify
+broker assignment/rebalance in a disposable deployment, run three instances with the same groups and
+confirm six delivery partition assignments while using a test SMTP sink. No external email is sent by
+the automated tests.

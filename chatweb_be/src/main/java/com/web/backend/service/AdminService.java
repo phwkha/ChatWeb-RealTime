@@ -5,6 +5,7 @@ import com.web.backend.controller.request.AdminCreateUserRequest;
 import com.web.backend.controller.request.AdminSearchUserRequest;
 import com.web.backend.controller.request.AdminUpdateUserRequest;
 import com.web.backend.controller.request.EmailRequest;
+import com.web.backend.controller.request.BulkEmailRequest;
 import com.web.backend.controller.response.*;
 
 import java.util.List;
@@ -39,4 +40,6 @@ public interface AdminService {
     void adminDeleteAddress(String targetUsername, Long addressId);
 
     void sendEmail(EmailRequest request);
+
+    void sendEmailToAll(BulkEmailRequest request);
 }

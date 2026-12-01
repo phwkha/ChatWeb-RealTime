@@ -2,6 +2,8 @@ package com.web.backend.controller;
 
 import com.web.backend.config.localresolverconfig.Translator;
 import com.web.backend.controller.request.EmailRequest;
+import com.web.backend.controller.request.BulkEmailRequest;
+import com.web.backend.idempotent.Idempotent;
 import com.web.backend.controller.response.ApiResponse;
 import com.web.backend.service.AdminService;
 
@@ -28,6 +30,7 @@ public class AdminEmailController {
     private final AdminService adminService;
 
     private static final String SUCCESS_EMAIL_SENDING_STRING = "success.email.sending";
+    private static final String SUCCESS_BULK_EMAIL_STRING = "success.email.bulk_sending";
 
     @Operation(summary = "Send email", description = "API endpoint for send email")
     @PostMapping("/send")
@@ -41,5 +44,15 @@ public class AdminEmailController {
                 HttpStatus.OK.value(),
                 Translator.tolocale(SUCCESS_EMAIL_SENDING_STRING),
                 null));
+    }
+
+    @Operation(summary = "Send email to all active users")
+    @PostMapping("/send-all")
+    @PreAuthorize("hasAuthority('ADMIN_SEND_EMAIL')")
+    @Idempotent
+    public ResponseEntity<ApiResponse<Void>> sendEmailToAll(@RequestBody @Valid BulkEmailRequest request) {
+        adminService.sendEmailToAll(request);
+        return ResponseEntity.ok(ApiResponse.success(HttpStatus.OK.value(),
+                Translator.tolocale(SUCCESS_BULK_EMAIL_STRING), null));
     }
 }

@@ -183,6 +183,17 @@ class KafkaConfigTest {
     }
 
     @Test
+    void bulkEmailConsumersReadRetainedWorkOneRecordAtATimeAndAcknowledgeManually() {
+        var props = kafkaConfig.bulkEmailConsumerFactory().getConfigurationProperties();
+        assertEquals("earliest", props.get(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG));
+        assertEquals(false, props.get(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG));
+        assertEquals(1, props.get(ConsumerConfig.MAX_POLL_RECORDS_CONFIG));
+        assertEquals(300000, props.get(ConsumerConfig.MAX_POLL_INTERVAL_MS_CONFIG));
+        var factory = kafkaConfig.bulkEmailKafkaListenerContainerFactory(kafkaConfig.commonKafkaErrorHandler());
+        assertEquals(ContainerProperties.AckMode.MANUAL_IMMEDIATE, factory.getContainerProperties().getAckMode());
+    }
+
+    @Test
     void testBatchChatAvroListenerContainerFactory_Configuration() {
         @SuppressWarnings("unchecked")
         KafkaTemplate<String, ChatMessageAvro> template = mock(KafkaTemplate.class);

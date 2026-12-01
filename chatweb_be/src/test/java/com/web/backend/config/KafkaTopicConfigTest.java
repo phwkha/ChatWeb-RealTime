@@ -8,6 +8,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class KafkaTopicConfigTest {
     @Test
+    void bulkEmailTopicsSeparateDispatchFromParallelDelivery() {
+        var config = new KafkaTopicConfig();
+        ReflectionTestUtils.setField(config, "emailBroadcastTopic", "email-broadcast-requests");
+        ReflectionTestUtils.setField(config, "bulkEmailTopic", "email-bulk-messages");
+        assertThat(config.emailBroadcastTopicBean().numPartitions()).isEqualTo(3);
+        assertThat(config.bulkEmailTopicBean().numPartitions()).isEqualTo(6);
+        assertThat(config.bulkEmailTopicBean().replicationFactor()).isEqualTo((short) 2);
+    }
+
+    @Test
     void recoveryTopicsKeepAllEventsUntilExplicitCleanup() {
         var config = new KafkaTopicConfig();
         ReflectionTestUtils.setField(config, "chatMessagesTopic", "chat-messages");

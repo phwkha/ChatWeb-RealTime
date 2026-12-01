@@ -3,6 +3,7 @@ package com.web.backend.controller;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.web.backend.config.localresolverconfig.Translator;
 import com.web.backend.controller.request.EmailRequest;
+import com.web.backend.controller.request.BulkEmailRequest;
 import com.web.backend.jwt.JwtAuthenticationFilter;
 import com.web.backend.service.AdminService;
 import com.web.backend.service.JwtService;
@@ -132,5 +133,38 @@ class AdminEmailControllerTest {
         PreAuthorize preAuthorize = method.getAnnotation(PreAuthorize.class);
         assertThat(preAuthorize).isNotNull();
         assertThat(preAuthorize.value()).isEqualTo("hasAuthority('ADMIN_SEND_EMAIL')");
+    }
+
+    @Test
+    @WithMockUser
+    void bulkEndpointDelegatesWithoutARecipientField() throws Exception {
+        mockMvc.perform(post("/api/admin/emails/send-all")
+                .header("X-Idempotency-Key", "request-1").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"subject\":\"Notice\",\"text\":\"Body\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(200));
+        verify(adminService).sendEmailToAll(argThat(request -> request.getSubject().equals("Notice")
+                && request.getText().equals("Body")));
+    }
+
+    @Test
+    @WithMockUser
+    void invalidBulkRequestsAreRejectedBeforePublishing() throws Exception {
+        for (var body : java.util.List.of(
+                java.util.Map.of("subject", " ", "text", "Body"),
+                java.util.Map.of("subject", "Notice", "text", " "),
+                java.util.Map.of("subject", "a".repeat(256), "text", "Body"),
+                java.util.Map.of("subject", "Notice", "text", "a".repeat(50001)))) {
+            mockMvc.perform(post("/api/admin/emails/send-all")
+                    .contentType(MediaType.APPLICATION_JSON).content(objectMapper.writeValueAsString(body)))
+                    .andExpect(status().isBadRequest());
+        }
+        verifyNoInteractions(adminService);
+    }
+
+    @Test
+    void bulkEndpointUsesTheExistingPermissionAndIdempotencyProtection() throws Exception {
+        var method = AdminEmailController.class.getMethod("sendEmailToAll", BulkEmailRequest.class);
+        assertThat(method.getAnnotation(PreAuthorize.class).value()).isEqualTo("hasAuthority('ADMIN_SEND_EMAIL')");
+        assertThat(method.getAnnotation(com.web.backend.idempotent.Idempotent.class)).isNotNull();
     }
 }

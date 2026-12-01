@@ -264,12 +264,20 @@ Restricted to administrative personnel. Standard system roles are **`USER`** and
 | Method | Endpoint | Authority | Description |
 | :--- | :--- | :--- | :--- |
 | `POST` | `/api/admin/emails/send` | `ADMIN_SEND_EMAIL` | Submits an individual text email via `AdminService` and `EmailProducer` to Kafka topic `email-messages`; `EmailConsumer` performs SMTP delivery. |
+| `POST` | `/api/admin/emails/send-all` | `ADMIN_SEND_EMAIL` | Submits a broadcast request through `BulkEmailProducer`. Consumers page through active users and distribute individual deliveries across backend instances. Requires `X-Idempotency-Key`. |
 
 The request remains `{ "to": "user@example.com", "subject": "...", "text": "..." }`, and the response
 remains HTTP 200 with `ApiResponse<Void>`. The handler returns after submitting the publish attempt;
 it currently does not wait for broker acknowledgment or SMTP delivery. A later asynchronous publish
 failure is logged by the producer. See [email dispatch](kafka-event-catalog.md#43-unified-email-dispatch)
 for the consumer and retry policy.
+
+The bulk request is `{ "subject": "...", "text": "..." }`, without a `to` field. Limits are 255
+characters for subject and 50,000 for text. It also returns HTTP 200 with `ApiResponse<Void>` after the
+publish attempt is submitted, without waiting for broker acknowledgement or SMTP. It targets `ACTIVE`
+accounts with valid email addresses at page-read time. This endpoint provides no delivery count or
+campaign status; see [bulk email dispatch](kafka-event-catalog.md#44-administrative-bulk-email) for
+pagination, shared consumer groups, retry, and rate-limit behavior.
 
 ---
 

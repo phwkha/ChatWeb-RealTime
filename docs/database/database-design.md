@@ -266,6 +266,7 @@ Redis Stack serves as the ultra-fast distributed coordinating fabric across all 
 | `rt:{token}` | **Serialized Object** | **7 days** | Stores `RefreshTokenData` (UUID, username, `tokenVersion`) for token rotation and validation. |
 | `rt_grace:{token}` | **String / Object** | **15 seconds** | Short grace period window caching the new token pair during silent refresh to allow in-flight concurrent requests. |
 | `register:{email}` | **Serialized Object** | **5 minutes** | Temporary registration cache storing pending user details and verification OTP. |
+| `email:bulk:smtp-rate` | **String** | Configured minimum send interval (`.env.example`: **1 second**) | Atomic cluster-wide permit for starting bulk SMTP attempts. Shared by all backend instances; independent of OTP dispatch. |
 | `otp:{OtpType}:{identifier}` | **String** | **5 minutes** | Stores 6-digit OTP code (`OtpType`: `EMAIL_CHANGE`, `PASSWORD_RESET`, `PHONE_CHANGE`, `DEVICE_VERIFICATION`). |
 | `otp:{OtpType}:{identifier}:attempts` | **String (Counter)** | **5 minutes** | Tracks OTP verification attempts (max 5) before invalidating the code. |
 | `cooldown:resend:{identifier}` | **String** | **60 seconds** | Cooldown throttle preventing rapid repeated requests for OTP resends. |

@@ -48,7 +48,13 @@ import com.web.backend.exception.custom.MessageProcessingException;
 import com.web.backend.kafka.avro.ChatMessageAvro;
 import com.web.backend.kafka.consumer.ChatConsumer;
 import com.web.backend.kafka.consumer.EmailConsumer;
+import com.web.backend.kafka.consumer.BulkEmailConsumer;
 import com.web.backend.kafka.payload.EmailPayload;
+import com.web.backend.kafka.payload.BulkEmailPayload;
+import com.web.backend.kafka.producer.BulkEmailProducer;
+import com.web.backend.repository.UserRepository;
+import com.web.backend.repository.projection.EmailRecipientProjection;
+import com.web.backend.common.UserStatus;
 import com.web.backend.model.redis.RegisterData;
 import com.web.backend.mapper.MessageMapper;
 import com.web.backend.service.ConsumerDeduplicationService.Status;
@@ -418,6 +424,88 @@ class ConsumerDeduplicationIntegrationTest {
         template.setValueSerializer(new GenericJackson2JsonRedisSerializer());
         template.afterPropertiesSet();
         return template;
+    }
+
+    @Test
+    void anotherInstanceCanRetryAFailedPageAndCompletedPagesAreNotRepublished() {
+        var users = mock(UserRepository.class);
+        var producer = mock(BulkEmailProducer.class);
+        var validator = mock(jakarta.validation.Validator.class);
+        var email = mock(EmailService.class);
+        var limiter = mock(BulkEmailRateLimiter.class);
+        var first = new BulkEmailConsumer(email, service, limiter, users, producer, validator);
+        var second = new BulkEmailConsumer(email, new ConsumerDeduplicationService(redis, scheduler),
+                limiter, users, producer, validator);
+        ReflectionTestUtils.setField(first, "batchSize", 2);
+        ReflectionTestUtils.setField(second, "batchSize", 2);
+        ReflectionTestUtils.setField(first, "publishTimeout", Duration.ofSeconds(20));
+        ReflectionTestUtils.setField(second, "publishTimeout", Duration.ofSeconds(20));
+        var event = new BulkEmailPayload("broadcast", "Notice", "Body", 0, 10L);
+        when(users.findEmailRecipients(eq(0L), eq(10L), eq(UserStatus.ACTIVE), any()))
+                .thenReturn(List.of(new EmailRecipientProjection(1L, "first@example.com"),
+                        new EmailRecipientProjection(2L, "second@example.com")));
+        when(producer.sendBulkTextEmailTask(any())).thenReturn(CompletableFuture.completedFuture(null));
+        when(producer.sendBroadcastEmailTask(any(BulkEmailPayload.class))).thenReturn(
+                CompletableFuture.failedFuture(new IllegalStateException("Kafka unavailable")),
+                CompletableFuture.completedFuture(null));
+        var ack = mock(Acknowledgment.class);
+
+        assertThrows(MessageProcessingException.class, () -> first.consumeBroadcastTask(event, ack));
+        verify(ack, never()).acknowledge();
+        assertThat(redis.hasKey("kafka:dedup:v2:email_broadcast:broadcast:0")).isFalse();
+        second.consumeBroadcastTask(event, ack);
+        first.consumeBroadcastTask(event, ack);
+
+        verify(producer, times(4)).sendBulkTextEmailTask(any());
+        verify(producer, times(2)).sendBroadcastEmailTask(event.nextPage(2, 10));
+        verify(ack, times(2)).acknowledge();
+        assertThat(redis.opsForValue().get("kafka:dedup:v2:email_broadcast:broadcast:0")).isEqualTo("COMPLETED");
+        verifyNoInteractions(email, limiter);
+    }
+
+    @Test
+    void bulkSmtpRetryAndCommitFailureDoNotRepeatACompletedSendOnAnotherInstance() {
+        var email = mock(EmailService.class);
+        var limiter = mock(BulkEmailRateLimiter.class);
+        var users = mock(UserRepository.class);
+        var producer = mock(BulkEmailProducer.class);
+        var validator = mock(jakarta.validation.Validator.class);
+        var first = new BulkEmailConsumer(email, service, limiter, users, producer, validator);
+        var second = new BulkEmailConsumer(email, new ConsumerDeduplicationService(redis, scheduler),
+                limiter, users, producer, validator);
+        var event = new EmailPayload("broadcast:1", "TEXT", "user@example.com", null, null, "Notice", "Body");
+        doThrow(new MailSendException("SMTP unavailable")).doNothing().when(email)
+                .sendTextEmail(event.to(), event.subject(), event.content());
+        var ack = mock(Acknowledgment.class);
+        assertThrows(MailSendException.class, () -> first.consumeEmailTask(event, ack));
+        assertThat(redis.hasKey("kafka:dedup:v2:email_bulk_send:broadcast:1")).isFalse();
+        verify(ack, never()).acknowledge();
+
+        var brokenAck = mock(Acknowledgment.class);
+        doThrow(new IllegalStateException("Commit failed")).when(brokenAck).acknowledge();
+        assertThrows(IllegalStateException.class, () -> second.consumeEmailTask(event, brokenAck));
+        first.consumeEmailTask(event, ack);
+
+        verify(email, times(2)).sendTextEmail(event.to(), event.subject(), event.content());
+        verify(limiter, times(2)).awaitPermit();
+        verify(ack).acknowledge();
+        assertThat(redis.opsForValue().get("kafka:dedup:v2:email_bulk_send:broadcast:1")).isEqualTo("COMPLETED");
+        verifyNoInteractions(users, producer, validator);
+    }
+
+    @Test
+    void bulkRateLimitIsSharedByDifferentInstances() {
+        var first = new BulkEmailRateLimiter(redis);
+        var second = new BulkEmailRateLimiter(redis);
+        ReflectionTestUtils.setField(first, "minSendInterval", Duration.ofSeconds(10));
+        ReflectionTestUtils.setField(second, "minSendInterval", Duration.ofSeconds(10));
+        ReflectionTestUtils.setField(first, "maxWait", Duration.ofSeconds(20));
+        ReflectionTestUtils.setField(second, "maxWait", Duration.ofMillis(5));
+        first.awaitPermit();
+        assertThrows(MessageProcessingException.class, second::awaitPermit);
+        assertThat(redis.hasKey("email:bulk:smtp-rate")).isTrue();
+        redis.delete("email:bulk:smtp-rate");
+        second.awaitPermit();
     }
 
     private ChatMessageAvro chatEvent(String action) {

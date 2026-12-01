@@ -56,4 +56,5 @@ class EmailProducerTest {
         assertThat(sent.getValue().content()).isEqualTo("Content");
         assertThat(sent.getValue().otpRedisKey()).isNull();
     }
+
 }
