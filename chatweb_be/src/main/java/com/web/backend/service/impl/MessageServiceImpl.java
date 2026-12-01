@@ -26,30 +26,19 @@ import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
 
-import com.web.backend.common.ActionType;
 import com.web.backend.common.MessageStatus;
 import com.web.backend.common.MessageType;
-import com.web.backend.common.NotificationTargetType;
-import com.web.backend.common.NotificationsType;
 import com.web.backend.config.localresolverconfig.Translator;
-import com.web.backend.service.NotificationService;
-import com.web.backend.controller.request.EditMessageRequest;
 import com.web.backend.controller.request.MarkReadRequest;
-import com.web.backend.controller.request.ReactionRequest;
-import com.web.backend.controller.request.RevokeMessageRequest;
 import com.web.backend.controller.response.ChatMessageResponse;
 import com.web.backend.controller.response.CursorResponse;
 import com.web.backend.controller.response.MessageSystemResponse;
 import com.web.backend.controller.response.ReadReceiptResponse;
 import com.web.backend.controller.response.UnreadCountsResponse;
 import com.web.backend.exception.custom.AccessForbiddenException;
-import com.web.backend.exception.custom.InvalidDataException;
 import com.web.backend.exception.custom.ResourceNotFoundException;
 import com.web.backend.exception.custom.SystemOverloadException;
-import com.web.backend.kafka.avro.ChatMessageAvro;
-import com.web.backend.kafka.producer.ChatProducer;
 import com.web.backend.mapper.MessageMapper;
-import com.web.backend.model.postgres.NotificationEntity;
 import com.web.backend.model.mongodb.ChatMessage;
 import com.web.backend.model.mongodb.ReadReceipt;
 import com.web.backend.model.mongodb.SystemMessage;
@@ -76,14 +65,10 @@ public class MessageServiceImpl implements MessageService {
     private final MongoTemplate mongoTemplate;
     private final MessageMapper messageMapper;
     private final ApplicationEventPublisher eventPublisher;
-    private final ChatProducer chatProducer;
-    private final NotificationService notificationService;
 
     private static final String TIMESTAMP_STRING = "timestamp";
-    private static final String EMPTY_STRING = "";
     private static final String DELIMITER_COLON_STRING = ":";
     private static final String DELIMITER_UNDERSCORE_STRING = "_";
-    private static final String SYS_MSG_REACT_MESSAGE_STRING = "sys.msg.react_message";
 
     private static final String FIELD_ID_STRING = "id";
     private static final String FIELD_CONVERSATION_ID_STRING = "conversationId";
@@ -101,10 +86,6 @@ public class MessageServiceImpl implements MessageService {
     private static final String ERROR_MSG_RECIPIENT_NOT_FOUND_STRING = "error.msg.recipient_not_found";
     private static final String ERROR_MSG_NOT_FRIENDS_STRING = "error.msg.not_friends";
     private static final String ERROR_MSG_NOT_FOUND_STRING = "error.msg.not_found";
-    private static final String ERROR_MSG_EDIT_FORBIDDEN_STRING = "error.msg.edit_forbidden";
-    private static final String ERROR_MSG_DELETE_FORBIDDEN_STRING = "error.msg.delete_forbidden";
-    private static final String ERROR_MSG_EDIT_DELETED_STRING = "error.msg.edit_deleted";
-    private static final String ERROR_MSG_INVALID_TYPE_STRING = "error.msg.invalid_type";
     private static final String ERROR_MSG_SYSTEM_OVERLOAD_STRING = "error.msg.system_overload";
 
     @Override
@@ -295,152 +276,6 @@ public class MessageServiceImpl implements MessageService {
                 .build());
     }
 
-    @Override
-    public ChatMessageResponse editMessage(String senderUsername, EditMessageRequest request) {
-        String convId = generateConversationId(senderUsername, request.getRecipient());
-
-        ChatMessage msg = getMessageFromDbOrRedis(request.getMessageId(), convId);
-
-        if (!msg.getSender().equals(senderUsername) || !convId.equals(msg.getConversationId())) {
-            throw new AccessForbiddenException(Translator.tolocale(ERROR_MSG_EDIT_FORBIDDEN_STRING));
-        }
-
-        if (msg.getMessageType() != MessageType.CHAT) {
-            throw new InvalidDataException(Translator.tolocale(ERROR_MSG_INVALID_TYPE_STRING));
-        }
-
-        if (msg.isDeleted()) {
-            throw new InvalidDataException(Translator.tolocale(ERROR_MSG_EDIT_DELETED_STRING));
-        }
-
-        msg.setContent(request.getNewContent());
-        msg.setEdited(true);
-        msg.setStatus(resolveCurrentStatus(msg));
-
-        putMessageIfCached(convId, msg);
-
-        ChatMessageAvro payload = messageMapper.toAvro(msg);
-        payload.setActionType(ActionType.EDIT.name());
-        payload.setActionBy(senderUsername);
-        chatProducer.sendChatMessage(payload);
-
-        return mapToEnrichedResponse(msg);
-    }
-
-    @Override
-    public void revokeMessage(String senderUsername, RevokeMessageRequest request) {
-        String convId = generateConversationId(senderUsername, request.getRecipient());
-
-        ChatMessage msg = getMessageFromDbOrRedis(request.getMessageId(), convId);
-
-        if (!msg.getSender().equals(senderUsername) || !convId.equals(msg.getConversationId())) {
-            throw new AccessForbiddenException(Translator.tolocale(ERROR_MSG_DELETE_FORBIDDEN_STRING));
-        }
-
-        if (msg.getMessageType() != MessageType.CHAT) {
-            throw new InvalidDataException(Translator.tolocale(ERROR_MSG_INVALID_TYPE_STRING));
-        }
-
-        if (msg.isDeleted()) {
-            return;
-        }
-
-        msg.setContent(EMPTY_STRING);
-        msg.setFileUrl(null);
-        msg.setFileName(null);
-        msg.setFileSize(null);
-        msg.setReactions(null);
-        msg.setDeleted(true);
-        msg.setStatus(resolveCurrentStatus(msg));
-
-        if (msg.getRecipient() != null) {
-            try {
-                redisTemplate.delete(UNREAD_COUNTS_STRING + msg.getRecipient());
-            } catch (Exception e) {
-                log.warn("Failed to evict unread count cache for recipient '{}'", msg.getRecipient(), e);
-            }
-        }
-
-        putMessageIfCached(convId, msg);
-
-        ChatMessageAvro payload = messageMapper.toAvro(msg);
-        payload.setActionType(ActionType.REVOKE.name());
-        payload.setActionBy(senderUsername);
-        chatProducer.sendChatMessage(payload);
-    }
-
-    @Override
-    public ChatMessageResponse reactToMessage(String senderUsername, ReactionRequest request) {
-
-        if (!friendService.isFriend(Objects.requireNonNull(senderUsername),
-                Objects.requireNonNull(request.getRecipient()))) {
-            throw new AccessForbiddenException(Translator.tolocale(ERROR_MSG_NOT_FRIENDS_STRING));
-        }
-
-        String convId = generateConversationId(senderUsername, request.getRecipient());
-
-        ChatMessage msg = getMessageFromDbOrRedis(request.getMessageId(), convId);
-
-        if (!convId.equals(msg.getConversationId())) {
-            throw new AccessForbiddenException(Translator.tolocale(ERROR_MSG_EDIT_FORBIDDEN_STRING));
-        }
-
-        if (msg.isDeleted()) {
-            throw new InvalidDataException(Translator.tolocale(ERROR_MSG_EDIT_DELETED_STRING));
-        }
-
-        Map<String, String> reactions = msg.getReactions();
-        if (reactions == null) {
-            reactions = new HashMap<>();
-            msg.setReactions(reactions);
-        }
-
-        boolean isNewReaction = (request.getReactionType() != null);
-        if (isNewReaction) {
-            reactions.put(senderUsername, request.getReactionType().toString());
-            msg.setReacted(true);
-        } else {
-            reactions.remove(senderUsername);
-            msg.setReacted(!reactions.isEmpty());
-        }
-        msg.setStatus(resolveCurrentStatus(msg));
-
-        putMessageIfCached(convId, msg);
-
-        String notificationRecipient = senderUsername.equals(msg.getSender())
-                ? msg.getRecipient()
-                : msg.getSender();
-        Long notificationId = null;
-        if (isNewReaction && notificationRecipient != null && !notificationRecipient.equals(senderUsername)) {
-            String content = Translator.tolocale(SYS_MSG_REACT_MESSAGE_STRING);
-            NotificationEntity entity = notificationService.createNotification(
-                    senderUsername,
-                    notificationRecipient,
-                    NotificationsType.REACT_MESSAGE,
-                    NotificationTargetType.MESSAGE,
-                    msg.getId(),
-                    content);
-            if (entity != null) {
-                notificationId = entity.getId();
-            }
-        }
-
-        ChatMessageAvro payload = messageMapper.toAvro(msg);
-        payload.setActionType(ActionType.REACT.name());
-        payload.setActionBy(senderUsername);
-        payload.setNotificationId(notificationId);
-        chatProducer.sendChatMessage(payload);
-
-        ChatMessageResponse response = mapToEnrichedResponse(msg);
-        if (response == null) {
-            return null;
-        }
-        if (notificationId != null) {
-            response.setNotificationId(notificationId);
-        }
-        return response;
-    }
-
     private String generateConversationId(String user1, String user2) {
         return (user1.compareTo(user2) < 0) ? user1 + DELIMITER_UNDERSCORE_STRING + user2
                 : user2 + DELIMITER_UNDERSCORE_STRING + user1;
@@ -573,38 +408,6 @@ public class MessageServiceImpl implements MessageService {
                 .toList();
 
         return new CursorResponse<>(responseList, nextCursor, hasMore);
-    }
-
-    private void putMessageIfCached(String conversationId, ChatMessage updatedMsg) {
-        if (updatedMsg == null || updatedMsg.getId() == null) {
-            return;
-        }
-        try {
-            String hashKey = CHAT_RECENT_HASH_STRING + conversationId;
-            Boolean exists = redisTemplate.opsForHash().hasKey(hashKey, updatedMsg.getId());
-            if (Boolean.TRUE.equals(exists)) {
-                redisTemplate.opsForHash().put(hashKey, updatedMsg.getId(), updatedMsg);
-                log.debug("Synchronized updated message '{}' to Redis cache for conv '{}'", updatedMsg.getId(),
-                        conversationId);
-            }
-        } catch (Exception e) {
-            log.warn("Failed to update message '{}' in Redis cache for conv '{}'", updatedMsg.getId(), conversationId,
-                    e);
-        }
-    }
-
-    private ChatMessage getMessageFromDbOrRedis(String messageId, String convId) {
-        String hashKey = CHAT_RECENT_HASH_STRING + convId;
-        try {
-            Object redisObj = redisTemplate.opsForHash().get(hashKey, messageId);
-            if (redisObj != null) {
-                return (ChatMessage) redisObj;
-            }
-        } catch (Exception e) {
-            log.warn("Failed to check Redis cache for message '{}' in conv '{}'", messageId, convId, e);
-        }
-        return messageRepository.findById(messageId)
-                .orElseThrow(() -> new ResourceNotFoundException(Translator.tolocale(ERROR_MSG_NOT_FOUND_STRING)));
     }
 
     private MessageStatus resolveCurrentStatus(ChatMessage message) {
