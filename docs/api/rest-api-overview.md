@@ -117,6 +117,11 @@ Provides self-service profile updates, credential management, language selection
 | `POST` | `/api/users/verify-phone-change` | Validates OTP and updates phone number. |
 | `POST` | `/api/users/resend-phone-change-verification` | Publishes a new OTP email task to Kafka for the pending phone update. |
 
+Queued OTP emails are checked against their current Redis state before each SMTP attempt. Expired,
+consumed, cancelled, or replaced codes are skipped. This check also applies to registration and
+password-reset emails. See [email dispatch](kafka-event-catalog.md#43-unified-email-dispatch) for
+SMTP timeouts, retry behavior, and handling of legacy tasks.
+
 ---
 
 ### 2.3. User Search (`/api/users/search`)

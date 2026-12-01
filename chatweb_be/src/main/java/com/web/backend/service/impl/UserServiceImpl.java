@@ -188,7 +188,7 @@ public class UserServiceImpl implements UserService {
 
         redisTemplate.opsForValue().set(redisKey, redisValue, expirationMinutes, TimeUnit.MINUTES);
 
-        emailKafkaProducer.sendOtpEmailTask(targetEmail, user.getUsername(), otp);
+        emailKafkaProducer.sendOtpEmailTask(targetEmail, user.getUsername(), otp, redisKey);
     }
 
     @Override
@@ -499,7 +499,7 @@ public class UserServiceImpl implements UserService {
                 usernameForMail = u.get().getUsername();
         }
         redisTemplate.opsForValue().set(cooldownKey, ONE_STRING, 60, TimeUnit.SECONDS);
-        emailKafkaProducer.sendOtpEmailTask(emailToSend, usernameForMail, newOtp);
+        emailKafkaProducer.sendOtpEmailTask(emailToSend, usernameForMail, newOtp, redisKey);
         log.info("Resent {} OTP to '{}'", type, emailToSend);
     }
 }

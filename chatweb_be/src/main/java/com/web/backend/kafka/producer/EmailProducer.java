@@ -25,9 +25,9 @@ public class EmailProducer {
     private String emailTopic;
 
     public CompletableFuture<SendResult<String, Object>> sendOtpEmailTask(
-            String to, String name, String otp) {
+            String to, String name, String otp, String otpRedisKey) {
 
-        EmailPayload event = EmailPayload.createOtpEvent(to, name, otp);
+        EmailPayload event = EmailPayload.createOtpEvent(to, name, otp, otpRedisKey);
 
         CompletableFuture<SendResult<String, Object>> future = kafkaTemplate.send(Objects.requireNonNull(emailTopic),
                 event);

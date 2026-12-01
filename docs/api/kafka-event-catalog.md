@@ -213,11 +213,75 @@ deduplication service with a 24-hour completion marker, calls the matching SMTP 
 acknowledges the delivery. The existing retry-topic policy remains 10 total attempts with 30-second
 backoff and `NO_DLT`; the chat save DLT/parking policy does not apply to email.
 
-OTP values, Redis keys, TTLs, and resend cooldowns are unchanged by this routing change. The worker
-currently does not revalidate whether a queued OTP has expired or been replaced before sending it.
+OTP tasks additionally carry `otpRedisKey`, populated by the issuing service with the exact Redis key
+it wrote. All registration/password-reset/email-change/phone-change paths, including resends, supply
+this context. `TEXT` tasks do not need it. OTP values, Redis key formats, TTLs, and resend cooldowns
+retain their existing behavior.
+
+Before each OTP SMTP attempt, inside the consumer's deduplication action,
+`EmailOtpValidationService` reads that key using the application's typed Redis template:
+
+- Registration: the key must match `register:{recipient}` and its `RegisterData` must match the code,
+  username, and recipient.
+- Password reset: the key must match `otp:PASSWORD_RESET:{username}` and its value must match the code.
+- Email/phone changes: the key must match the corresponding purpose and username, and the stored
+  code/target pair must be valid. Email-change tasks must also match the pending target email.
+- Missing keys (expired, consumed, or cancelled), replaced codes, malformed state, and missing/invalid
+  task context skip SMTP. The skipped event is marked completed and acknowledged; it is not retried.
+- Redis read errors propagate instead of sending without validation. The event remains unacknowledged
+  and follows the existing email retry policy. A retry rechecks current OTP state before attempting SMTP.
+
+Redis TTL is the authoritative expiration source; no second expiration timestamp is introduced.
+Validation observes state immediately before sending. A resend or expiration can still happen after
+that read or during SMTP delivery; this change does not lock resend requests for the duration of SMTP.
+
+Older JSON tasks still deserialize, but legacy `OTP` records without `otpRedisKey` are skipped because
+their validity cannot be established. Users must request a fresh code for such outstanding requests.
+Legacy `TEXT` records continue to work. Deploy producer and consumer updates together; old consumer
+instances do not enforce the new freshness check.
+
+SMTP timeouts are declared in both `application-dev.yml` and `application-prod.yml`. Supply the
+following environment variables (or entries in the locally imported `.env`); the profile placeholders
+and Docker Compose forwarding do not define fallback values:
+
+| JavaMail property | Required environment variable | Example value |
+| --- | --- | --- |
+| `mail.smtp.connectiontimeout` | `MAIL_SMTP_CONNECTION_TIMEOUT_MS` | 5000 ms |
+| `mail.smtp.timeout` | `MAIL_SMTP_READ_TIMEOUT_MS` | 10000 ms |
+| `mail.smtp.writetimeout` | `MAIL_SMTP_WRITE_TIMEOUT_MS` | 10000 ms |
+
+These are connection/read/write operation timeouts, not an overall end-to-end delivery deadline.
+Docker Compose forwards the three configured environment values to the backend container.
+SMTP failures propagate through `EmailService` into the existing consumer retry flow. A timeout can
+occur after an SMTP server accepted a message, so retry still has at-least-once delivery semantics.
 
 Dispatch methods currently do not await the `CompletableFuture` returned by `EmailProducer`. The
 administrative endpoint retains its existing HTTP 200 response and one-recipient request format. This
 response does not confirm broker acceptance or SMTP delivery. Asynchronous publication failures are
-logged by the producer; they cannot change an HTTP response that has already been returned. Waiting
-for broker confirmation, SMTP timeouts, email DLT recovery, and OTP freshness checks are separate work.
+logged by the producer; they cannot change an HTTP response that has already been returned. The
+chosen API behavior remains fire-and-forget. Email delivery deliberately retains `NO_DLT`: after the
+configured retry attempts are exhausted, no email DLT/parking topic is populated and no automatic
+recovery from such a topic is available. Inspect application logs for failed delivery; for OTP, request
+a fresh code rather than replaying a stale task. This decision does not change chat persistence recovery.
+
+Focused checks:
+
+```sh
+./mvnw test -Dtest=MailTimeoutConfigTest,EmailOtpValidationServiceTest,EmailProducerTest,EmailConsumerTest,EmailServiceTest,PayloadTest,AuthenticationServiceTest,UserServiceTest,ConsumerDeduplicationIntegrationTest
+```
+
+| Scenario | Automated evidence |
+| --- | --- |
+| Development/production SMTP settings and overrides | `MailTimeoutConfigTest` binds the effective JavaMail sender properties. |
+| SMTP accepts a connection but never replies | `MailTimeoutConfigTest` uses a loopback-only fake SMTP server and verifies a socket read timeout reaches the caller. |
+| OTP and text SMTP sends fail, then recover | `ConsumerDeduplicationIntegrationTest` uses real Redis claims and simulated SMTP failures: no ACK on failure, claim released, successful retry completed, later redelivery skipped. |
+| OTP expires while queued | The integration test waits for a real Redis registration-key TTL to expire and verifies no SMTP call. |
+| OTP is consumed or replaced before delivery | Integration tests verify skipped SMTP, completed dedup markers, and ACK for obsolete tasks. |
+| OTP is replaced between SMTP failure and retry | An integration test changes the Redis code after failure and verifies the retry skips the old code. |
+| Redis fails during OTP validation | Unit tests verify failure propagation without SMTP or ACK. |
+| Registration/password/email/phone task context | Service and payload tests verify Redis keys and JSON compatibility; validation tests cover active, replaced, malformed, and missing state. |
+
+The SMTP stall test opens only a local test socket. Other SMTP success/failure paths use mocks; no
+email is delivered to an external server. These checks do not run a live Kafka broker or wait through
+the retry-topic schedule. For a disposable deployment check, use the existing retry/error logs to
+verify the configured attempt limit and `NO_DLT` behavior; it does not provide a post-exhaustion queue.

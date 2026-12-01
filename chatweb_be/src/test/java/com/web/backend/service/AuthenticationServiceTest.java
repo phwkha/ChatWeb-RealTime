@@ -13,6 +13,7 @@ import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -245,7 +246,7 @@ class AuthenticationServiceTest {
 
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
         doNothing().when(valueOperations).set(anyString(), any(), anyLong(), any());
-        when(emailKafkaProducer.sendOtpEmailTask(anyString(), anyString(), anyString()))
+        when(emailKafkaProducer.sendOtpEmailTask(anyString(), anyString(), anyString(), anyString()))
                 .thenReturn(java.util.concurrent.CompletableFuture.completedFuture(null));
 
         // Act
@@ -257,7 +258,8 @@ class AuthenticationServiceTest {
         assertEquals("newuser@example.com", response.getEmail());
         assertEquals(UserStatus.UNVERIFIED, response.getUserStatus());
 
-        verify(emailKafkaProducer, times(1)).sendOtpEmailTask(eq("newuser@example.com"), eq("newuser"), anyString());
+        verify(emailKafkaProducer, times(1)).sendOtpEmailTask(eq("newuser@example.com"), eq("newuser"), anyString(),
+                eq("register:newuser@example.com"));
     }
 
     @Test
@@ -274,7 +276,7 @@ class AuthenticationServiceTest {
         assertThrows(ResourceConflictException.class, () -> authenticationService.createUser(request));
 
         // Đảm bảo không có email OTP nào được gửi
-        verify(emailKafkaProducer, never()).sendOtpEmailTask(anyString(), anyString(), anyString());
+        verify(emailKafkaProducer, never()).sendOtpEmailTask(anyString(), anyString(), anyString(), anyString());
     }
 
     // ==========================================
@@ -561,7 +563,8 @@ class AuthenticationServiceTest {
 
         verify(valueOperations).set("cooldown:resend:test@example.com", "1", 60L,
                 java.util.concurrent.TimeUnit.SECONDS);
-        verify(emailKafkaProducer).sendOtpEmailTask(eq("test@example.com"), eq("testuser"), anyString());
+        verify(emailKafkaProducer).sendOtpEmailTask(eq("test@example.com"), eq("testuser"), anyString(),
+                eq("register:test@example.com"));
     }
 
     @Test
@@ -574,7 +577,8 @@ class AuthenticationServiceTest {
 
         verify(valueOperations).set(startsWith("otp:PASSWORD_RESET:testuser"), anyString(), anyLong(),
                 eq(java.util.concurrent.TimeUnit.MINUTES));
-        verify(emailKafkaProducer).sendOtpEmailTask(eq("test@example.com"), eq("testuser"), anyString());
+        verify(emailKafkaProducer).sendOtpEmailTask(eq("test@example.com"), eq("testuser"), anyString(),
+                eq("otp:PASSWORD_RESET:testuser"));
     }
 
     @Test
@@ -751,7 +755,32 @@ class AuthenticationServiceTest {
 
         verify(valueOperations).set("cooldown:resend:testuser", "1", 60L,
                 java.util.concurrent.TimeUnit.SECONDS);
-        verify(emailKafkaProducer).sendOtpEmailTask(eq("test@example.com"), eq("testuser"), anyString());
+        verify(emailKafkaProducer).sendOtpEmailTask(eq("test@example.com"), eq("testuser"), anyString(),
+                eq("otp:PASSWORD_RESET:testuser"));
+    }
+
+    @Test
+    void testResendForgotPasswordOtp_UsernameMatchesAnotherAccountsEmail() {
+        mockUser.setUsername("other@example.com");
+        mockUser.setUserStatus(UserStatus.ACTIVE);
+        UserEntity otherAccount = new UserEntity();
+        otherAccount.setUsername("another-user");
+        otherAccount.setEmail("other@example.com");
+        var accounts = java.util.Map.of(mockUser.getEmail(), mockUser, otherAccount.getEmail(), otherAccount);
+        when(userRepository.findByEmail(anyString()))
+                .thenAnswer(invocation -> Optional.ofNullable(accounts.get(invocation.getArgument(0))));
+        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
+        String redisKey = "otp:PASSWORD_RESET:other@example.com";
+        when(valueOperations.get(redisKey)).thenReturn("123456");
+
+        authenticationService.resendForgotPasswordOtp("test@example.com");
+
+        ArgumentCaptor<String> otp = ArgumentCaptor.forClass(String.class);
+        verify(emailKafkaProducer).sendOtpEmailTask(eq("test@example.com"), eq("other@example.com"), otp.capture(),
+                eq(redisKey));
+        verify(valueOperations).set(eq(redisKey), eq(otp.getValue()), anyLong(),
+                eq(java.util.concurrent.TimeUnit.MINUTES));
+        verify(userRepository, never()).findByEmail("other@example.com");
     }
 
     @Test

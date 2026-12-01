@@ -11,6 +11,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.never;
 
 import java.time.Duration;
 import java.util.List;
@@ -29,8 +30,12 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.context.support.ResourceBundleMessageSource;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.data.redis.serializer.GenericJackson2JsonRedisSerializer;
+import org.springframework.data.redis.serializer.StringRedisSerializer;
 import org.springframework.kafka.support.Acknowledgment;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
+import org.springframework.mail.MailSendException;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.testcontainers.containers.GenericContainer;
@@ -44,6 +49,7 @@ import com.web.backend.kafka.avro.ChatMessageAvro;
 import com.web.backend.kafka.consumer.ChatConsumer;
 import com.web.backend.kafka.consumer.EmailConsumer;
 import com.web.backend.kafka.payload.EmailPayload;
+import com.web.backend.model.redis.RegisterData;
 import com.web.backend.mapper.MessageMapper;
 import com.web.backend.service.ConsumerDeduplicationService.Status;
 
@@ -185,8 +191,8 @@ class ConsumerDeduplicationIntegrationTest {
     @Test
     void acknowledgementFailureRetainsCompletionAndDoesNotSendTheEmailAgain() {
         EmailService emailService = mock(EmailService.class);
-        EmailConsumer consumer = new EmailConsumer(emailService, service);
-        EmailPayload event = EmailPayload.createOtpEvent("user@example.com", "User", "123456");
+        EmailConsumer consumer = new EmailConsumer(emailService, service, mock(EmailOtpValidationService.class));
+        EmailPayload event = EmailPayload.createTextEvent("user@example.com", "Subject", "Body");
         Acknowledgment firstAck = mock(Acknowledgment.class);
         doThrow(new IllegalStateException("Commit failed")).when(firstAck).acknowledge();
 
@@ -195,14 +201,14 @@ class ConsumerDeduplicationIntegrationTest {
 
         Acknowledgment redeliveryAck = mock(Acknowledgment.class);
         consumer.consumeEmailTask(event, redeliveryAck);
-        verify(emailService, times(1)).sendOtpEmail("user@example.com", "User", "123456");
+        verify(emailService, times(1)).sendTextEmail("user@example.com", "Subject", "Body");
         verify(redeliveryAck).acknowledge();
     }
 
     @Test
     void aBusyEmailIsNotSentOrAcknowledged() {
         EmailService emailService = mock(EmailService.class);
-        EmailConsumer consumer = new EmailConsumer(emailService, service);
+        EmailConsumer consumer = new EmailConsumer(emailService, service, mock(EmailOtpValidationService.class));
         EmailPayload event = EmailPayload.createTextEvent("user@example.com", "Subject", "Body");
         Acknowledgment ack = mock(Acknowledgment.class);
         service.tryAcquire("email", event.eventId(), Duration.ofSeconds(5));
@@ -297,6 +303,121 @@ class ConsumerDeduplicationIntegrationTest {
         assertThat(service.tryAcquire("email", "event", Duration.ofSeconds(5)).status()).isEqualTo(Status.ACQUIRED);
         assertThat(service.tryAcquire("friend_push", "event", Duration.ofSeconds(5)).status())
                 .isEqualTo(Status.ACQUIRED);
+    }
+
+    @Test
+    void replacedAndConsumedOtpEventsAreCompletedWithoutSendingOldCodes() {
+        RedisTemplate<String, Object> otpRedis = otpRedisTemplate();
+        EmailService emailService = mock(EmailService.class);
+        var consumer = new EmailConsumer(emailService, service, new EmailOtpValidationService(otpRedis));
+        String key = "otp:PASSWORD_RESET:user";
+        otpRedis.opsForValue().set(key, "123456", Duration.ofMinutes(5));
+        EmailPayload old = EmailPayload.createOtpEvent("user@example.com", "user", "123456", key);
+        otpRedis.opsForValue().set(key, "654321", Duration.ofMinutes(5));
+        Acknowledgment oldAck = mock(Acknowledgment.class);
+
+        consumer.consumeEmailTask(old, oldAck);
+
+        verifyNoInteractions(emailService);
+        verify(oldAck).acknowledge();
+        assertThat(redis.opsForValue().get("kafka:dedup:v2:email:" + old.eventId())).isEqualTo("COMPLETED");
+
+        EmailPayload fresh = EmailPayload.createOtpEvent("user@example.com", "user", "654321", key);
+        Acknowledgment freshAck = mock(Acknowledgment.class);
+        consumer.consumeEmailTask(fresh, freshAck);
+        verify(emailService).sendOtpEmail("user@example.com", "user", "654321");
+        verify(freshAck).acknowledge();
+
+        otpRedis.delete(key);
+        Acknowledgment consumedAck = mock(Acknowledgment.class);
+        consumer.consumeEmailTask(EmailPayload.createOtpEvent("user@example.com", "user", "654321", key), consumedAck);
+        verify(emailService, times(1)).sendOtpEmail("user@example.com", "user", "654321");
+        verify(consumedAck).acknowledge();
+    }
+
+    @Test
+    void expiredRegistrationOtpIsSkippedUsingTheRealRedisTtl() {
+        RedisTemplate<String, Object> otpRedis = otpRedisTemplate();
+        EmailService emailService = mock(EmailService.class);
+        var consumer = new EmailConsumer(emailService, service, new EmailOtpValidationService(otpRedis));
+        String key = "register:user@example.com";
+        otpRedis.opsForValue().set(key, RegisterData.builder()
+                .username("user").email("user@example.com").otp("123456").build(), Duration.ofMillis(100));
+        await().atMost(Duration.ofSeconds(2)).until(() -> Boolean.FALSE.equals(otpRedis.hasKey(key)));
+        Acknowledgment ack = mock(Acknowledgment.class);
+
+        consumer.consumeEmailTask(EmailPayload.createOtpEvent("user@example.com", "user", "123456", key), ack);
+
+        verifyNoInteractions(emailService);
+        verify(ack).acknowledge();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"OTP", "TEXT"})
+    void smtpTimeoutReleasesTheClaimAndSuccessfulRetryIsDeduplicated(String type) {
+        RedisTemplate<String, Object> otpRedis = otpRedisTemplate();
+        EmailService emailService = mock(EmailService.class);
+        var consumer = new EmailConsumer(emailService, service, new EmailOtpValidationService(otpRedis));
+        String key = "otp:PASSWORD_RESET:user";
+        otpRedis.opsForValue().set(key, "123456", Duration.ofMinutes(5));
+        EmailPayload event = type.equals("OTP")
+                ? EmailPayload.createOtpEvent("user@example.com", "user", "123456", key)
+                : EmailPayload.createTextEvent("user@example.com", "Subject", "Body");
+        var failure = new MailSendException("SMTP timeout", new java.net.SocketTimeoutException("Read timed out"));
+        if (type.equals("OTP")) {
+            doThrow(failure).doNothing().when(emailService).sendOtpEmail(event.to(), event.name(), event.otp());
+        } else {
+            doThrow(failure).doNothing().when(emailService).sendTextEmail(event.to(), event.subject(), event.content());
+        }
+        Acknowledgment ack = mock(Acknowledgment.class);
+
+        assertThat(assertThrows(MailSendException.class, () -> consumer.consumeEmailTask(event, ack)))
+                .isSameAs(failure);
+        verify(ack, never()).acknowledge();
+        assertThat(redis.hasKey("kafka:dedup:v2:email:" + event.eventId())).isFalse();
+
+        consumer.consumeEmailTask(event, ack);
+        consumer.consumeEmailTask(event, ack);
+
+        assertThat(redis.opsForValue().get("kafka:dedup:v2:email:" + event.eventId())).isEqualTo("COMPLETED");
+        verify(ack, times(2)).acknowledge();
+        if (type.equals("OTP")) {
+            verify(emailService, times(2)).sendOtpEmail(event.to(), event.name(), event.otp());
+        } else {
+            verify(emailService, times(2)).sendTextEmail(event.to(), event.subject(), event.content());
+        }
+    }
+
+    @Test
+    void retrySkipsAnOtpReplacedAfterAnSmtpFailure() {
+        RedisTemplate<String, Object> otpRedis = otpRedisTemplate();
+        EmailService emailService = mock(EmailService.class);
+        var consumer = new EmailConsumer(emailService, service, new EmailOtpValidationService(otpRedis));
+        String key = "otp:PASSWORD_RESET:user";
+        otpRedis.opsForValue().set(key, "123456", Duration.ofMinutes(5));
+        EmailPayload event = EmailPayload.createOtpEvent("user@example.com", "user", "123456", key);
+        doThrow(new MailSendException("SMTP unavailable"))
+                .when(emailService).sendOtpEmail(event.to(), event.name(), event.otp());
+        Acknowledgment ack = mock(Acknowledgment.class);
+
+        assertThrows(MailSendException.class, () -> consumer.consumeEmailTask(event, ack));
+        assertThat(redis.hasKey("kafka:dedup:v2:email:" + event.eventId())).isFalse();
+
+        otpRedis.opsForValue().set(key, "654321", Duration.ofMinutes(5));
+        consumer.consumeEmailTask(event, ack);
+
+        verify(emailService, times(1)).sendOtpEmail(event.to(), event.name(), event.otp());
+        verify(ack).acknowledge();
+        assertThat(redis.opsForValue().get("kafka:dedup:v2:email:" + event.eventId())).isEqualTo("COMPLETED");
+    }
+
+    private RedisTemplate<String, Object> otpRedisTemplate() {
+        RedisTemplate<String, Object> template = new RedisTemplate<>();
+        template.setConnectionFactory(connectionFactory);
+        template.setKeySerializer(new StringRedisSerializer());
+        template.setValueSerializer(new GenericJackson2JsonRedisSerializer());
+        template.afterPropertiesSet();
+        return template;
     }
 
     private ChatMessageAvro chatEvent(String action) {

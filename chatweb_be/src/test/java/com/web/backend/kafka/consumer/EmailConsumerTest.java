@@ -10,10 +10,12 @@ import org.junit.jupiter.api.BeforeEach;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.times;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -21,10 +23,13 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.kafka.support.Acknowledgment;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.mail.MailSendException;
 
 import com.web.backend.kafka.payload.EmailPayload;
 import com.web.backend.service.ConsumerDeduplicationService;
 import com.web.backend.service.EmailService;
+import com.web.backend.service.EmailOtpValidationService;
 
 @ExtendWith(MockitoExtension.class)
 class EmailConsumerTest {
@@ -38,11 +43,15 @@ class EmailConsumerTest {
     @Mock
     private ConsumerDeduplicationService dedupService;
 
+    @Mock
+    private EmailOtpValidationService otpValidationService;
+
     @InjectMocks
     private EmailConsumer emailConsumer;
 
     @BeforeEach
     void setUp() {
+        lenient().when(otpValidationService.isCurrent(any(EmailPayload.class))).thenReturn(true);
         lenient().doAnswer(invocation -> {
             invocation.getArgument(3, ConsumerDeduplicationService.EventAction.class).run();
             return true;
@@ -55,7 +64,8 @@ class EmailConsumerTest {
 
     @Test
     void testConsumeEmailTask_OtpEvent() {
-        EmailPayload payload = EmailPayload.createOtpEvent("user@example.com", "John Doe", "123456");
+        EmailPayload payload = EmailPayload.createOtpEvent("user@example.com", "John Doe", "123456",
+                "register:user@example.com");
 
         emailConsumer.consumeEmailTask(payload, acknowledgment);
 
@@ -86,7 +96,8 @@ class EmailConsumerTest {
 
     @Test
     void testConsumeEmailTask_DuplicateEvent_SkippedAndAcknowledged() {
-        EmailPayload payload = EmailPayload.createOtpEvent("user@example.com", "John", "123456");
+        EmailPayload payload = EmailPayload.createOtpEvent("user@example.com", "John", "123456",
+                "register:user@example.com");
         when(dedupService.executeOnce(eq("email"), eq(payload.eventId()), any(Duration.class), any(ConsumerDeduplicationService.EventAction.class)))
                 .thenReturn(false);
 
@@ -98,7 +109,8 @@ class EmailConsumerTest {
 
     @Test
     void testConsumeEmailTask_EmailServiceThrowsException_DoesNotAcknowledge() {
-        EmailPayload payload = EmailPayload.createOtpEvent("user@example.com", "John", "123456");
+        EmailPayload payload = EmailPayload.createOtpEvent("user@example.com", "John", "123456",
+                "register:user@example.com");
         doThrow(new RuntimeException("Mail server down"))
                 .when(emailService).sendOtpEmail("user@example.com", "John", "123456");
 
@@ -144,6 +156,50 @@ class EmailConsumerTest {
     @Test
     void testConsumeEmailTask_NullPayload_NullAcknowledgment_DoesNotThrowNpe() {
         assertDoesNotThrow(() -> emailConsumer.consumeEmailTask(null, null));
+    }
+
+    @Test
+    void inactiveOtpIsSkippedAndAcknowledged() {
+        EmailPayload payload = EmailPayload.createOtpEvent("user@example.com", "John", "123456",
+                "otp:PASSWORD_RESET:John");
+        when(otpValidationService.isCurrent(payload)).thenReturn(false);
+
+        emailConsumer.consumeEmailTask(payload, acknowledgment);
+
+        verify(emailService, never()).sendOtpEmail(any(), any(), any());
+        verify(acknowledgment).acknowledge();
+    }
+
+    @Test
+    void unavailableOtpStoreDoesNotSendOrAcknowledge() {
+        EmailPayload payload = EmailPayload.createOtpEvent("user@example.com", "John", "123456",
+                "otp:PASSWORD_RESET:John");
+        var failure = new DataAccessResourceFailureException("Redis unavailable");
+        when(otpValidationService.isCurrent(payload)).thenThrow(failure);
+
+        assertSame(failure,
+                assertThrows(RuntimeException.class, () -> emailConsumer.consumeEmailTask(payload, acknowledgment)));
+
+        verify(emailService, never()).sendOtpEmail(any(), any(), any());
+        verify(acknowledgment, never()).acknowledge();
+    }
+
+    @Test
+    void otpIsRecheckedBeforeRetryingAFailedSmtpDelivery() {
+        EmailPayload payload = EmailPayload.createOtpEvent("user@example.com", "John", "123456",
+                "otp:PASSWORD_RESET:John");
+        when(otpValidationService.isCurrent(payload)).thenReturn(true, false);
+        doThrow(new MailSendException("SMTP unavailable"))
+                .when(emailService).sendOtpEmail(payload.to(), payload.name(), payload.otp());
+
+        assertThrows(MailSendException.class,
+                () -> emailConsumer.consumeEmailTask(payload, acknowledgment));
+        verify(acknowledgment, never()).acknowledge();
+
+        emailConsumer.consumeEmailTask(payload, acknowledgment);
+
+        verify(emailService, times(1)).sendOtpEmail(payload.to(), payload.name(), payload.otp());
+        verify(acknowledgment).acknowledge();
     }
 
     @Test

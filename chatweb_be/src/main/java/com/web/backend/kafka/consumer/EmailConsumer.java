@@ -14,6 +14,7 @@ import org.springframework.stereotype.Component;
 
 import com.web.backend.service.ConsumerDeduplicationService;
 import com.web.backend.service.EmailService;
+import com.web.backend.service.EmailOtpValidationService;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -25,6 +26,7 @@ public class EmailConsumer {
 
     private final EmailService emailService;
     private final ConsumerDeduplicationService dedupService;
+    private final EmailOtpValidationService otpValidationService;
 
     private static final String CONSUMER_NAME = "email";
     private static final Duration DEDUP_TTL = Duration.ofHours(24);
@@ -57,6 +59,10 @@ public class EmailConsumer {
 
         dedupService.executeOnce(CONSUMER_NAME, eventId, DEDUP_TTL, () -> {
             if (OTP_STRING.equals(emailEvent.type())) {
+                if (!otpValidationService.isCurrent(emailEvent)) {
+                    log.info("Skipped inactive OTP email task '{}'", eventId);
+                    return;
+                }
                 emailService.sendOtpEmail(emailEvent.to(), emailEvent.name(), emailEvent.otp());
             } else if (TEXT_STRING.equals(emailEvent.type())) {
                 emailService.sendTextEmail(emailEvent.to(), emailEvent.subject(), emailEvent.content());

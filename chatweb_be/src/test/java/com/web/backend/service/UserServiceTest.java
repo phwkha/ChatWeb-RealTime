@@ -124,7 +124,8 @@ class UserServiceTest {
         verify(valueOperations).set(contains("otp:EMAIL_CHANGE:testuser"), contains("new@example.com"), eq(5L),
                 eq(java.util.concurrent.TimeUnit.MINUTES));
         ArgumentCaptor<String> otp = ArgumentCaptor.forClass(String.class);
-        verify(emailKafkaProducer).sendOtpEmailTask(eq("new@example.com"), eq("testuser"), otp.capture());
+        verify(emailKafkaProducer).sendOtpEmailTask(eq("new@example.com"), eq("testuser"), otp.capture(),
+                eq("otp:EMAIL_CHANGE:testuser"));
         verify(valueOperations).set("otp:EMAIL_CHANGE:testuser", otp.getValue() + ":new@example.com", 5L,
                 java.util.concurrent.TimeUnit.MINUTES);
     }
@@ -293,7 +294,8 @@ class UserServiceTest {
         verify(valueOperations).set(contains("otp:PHONE_CHANGE:testuser"), contains("0123456789"), eq(5L),
                 eq(java.util.concurrent.TimeUnit.MINUTES));
         ArgumentCaptor<String> otp = ArgumentCaptor.forClass(String.class);
-        verify(emailKafkaProducer).sendOtpEmailTask(eq("test@example.com"), eq("testuser"), otp.capture());
+        verify(emailKafkaProducer).sendOtpEmailTask(eq("test@example.com"), eq("testuser"), otp.capture(),
+                eq("otp:PHONE_CHANGE:testuser"));
         verify(valueOperations).set("otp:PHONE_CHANGE:testuser", otp.getValue() + ":0123456789", 5L,
                 java.util.concurrent.TimeUnit.MINUTES);
     }
@@ -375,7 +377,8 @@ class UserServiceTest {
                 eq(java.util.concurrent.TimeUnit.MINUTES));
         verify(valueOperations).set("cooldown:resend:testuser", "1", 60L, java.util.concurrent.TimeUnit.SECONDS);
         ArgumentCaptor<String> otp = ArgumentCaptor.forClass(String.class);
-        verify(emailKafkaProducer).sendOtpEmailTask(eq("new@example.com"), eq("testuser"), otp.capture());
+        verify(emailKafkaProducer).sendOtpEmailTask(eq("new@example.com"), eq("testuser"), otp.capture(),
+                eq("otp:EMAIL_CHANGE:testuser"));
         verify(valueOperations).set("otp:EMAIL_CHANGE:testuser", otp.getValue() + ":new@example.com", 5L,
                 java.util.concurrent.TimeUnit.MINUTES);
     }
@@ -411,7 +414,8 @@ class UserServiceTest {
         verify(valueOperations).set(contains("otp:PHONE_CHANGE:testuser"), contains("0123456789"), eq(5L),
                 eq(java.util.concurrent.TimeUnit.MINUTES));
         ArgumentCaptor<String> otp = ArgumentCaptor.forClass(String.class);
-        verify(emailKafkaProducer).sendOtpEmailTask(eq("test@example.com"), eq("testuser"), otp.capture());
+        verify(emailKafkaProducer).sendOtpEmailTask(eq("test@example.com"), eq("testuser"), otp.capture(),
+                eq("otp:PHONE_CHANGE:testuser"));
         verify(valueOperations).set("otp:PHONE_CHANGE:testuser", otp.getValue() + ":0123456789", 5L,
                 java.util.concurrent.TimeUnit.MINUTES);
     }
@@ -426,7 +430,8 @@ class UserServiceTest {
         userService.resendPhoneChangeOtp(activeUser);
 
         ArgumentCaptor<String> otp = ArgumentCaptor.forClass(String.class);
-        verify(emailKafkaProducer).sendOtpEmailTask(eq("stored@example.com"), eq("testuser"), otp.capture());
+        verify(emailKafkaProducer).sendOtpEmailTask(eq("stored@example.com"), eq("testuser"), otp.capture(),
+                eq("otp:PHONE_CHANGE:testuser"));
         verify(valueOperations).set("otp:PHONE_CHANGE:testuser", otp.getValue() + ":0123456789", 5L,
                 java.util.concurrent.TimeUnit.MINUTES);
     }
