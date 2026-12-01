@@ -27,7 +27,7 @@ This document catalogs all Apache Kafka topics, binary serialization contracts (
 | **`chat-messages-save-parking`** | 12 | 2 | **Apache Avro** (`ChatMessageAvro`) | None (manual recovery) | — | Retains events that DLT processing cannot persist after bounded retries, including the failure and original Kafka location in headers. |
 | **`chat-system-messages`** | 6 | 2 | **JSON** (`SystemMessage`) | `system-websocket-group-${random.uuid}` (Dynamic fan-out per node) | 2 | Broadcasts both administrative announcements (`ANNOUNCEMENT`) and user world chat messages (`WORLD_CHAT`) across cluster nodes to `/topic/public`. |
 | **`message-update`** | 6 | 2 | **JSON** (`UpdateMessagePayload`) | `message-update-group-id` | 2 | Exclusively dispatches conversation read watermark sync events (`UpdateMessageType.STATUS` / `ReadReceiptResponse`). |
-| **`email-messages`** | 3 | 2 | **JSON** (`EmailPayload`) | `email-worker-group` | 1 | Asynchronously delivers registration and password-reset verification OTPs. *(Note: Email/phone change OTP in `UserServiceImpl` and admin broadcasts in `AdminEmailController` dispatch synchronously via `EmailService`).* |
+| **`email-messages`** | 3 | 2 | **JSON** (`EmailPayload`) | `email-worker-group` | 1 | Asynchronously delivers all application OTP emails (registration, password reset, email/phone changes, including resends) and individual administrative text emails. |
 | **`friend-notifications`**| 6 | 2 | **JSON** (`FriendPayload`) | `friend-websocket-group` | 2 | Pushes real-time friend invitation and acceptance notifications to `/user/queue/notifications`. |
 
 ---
@@ -196,3 +196,28 @@ messages/mutations, observe save DLT failures/lag, then restore MongoDB and veri
 non-recoverable payload in the save DLT and verify parking; deny recovery-topic publication and verify
 that the source offset is not advanced past that record. Unit tests mock Kafka sends and do not replace
 this live broker check.
+
+### 4.3. Unified Email Dispatch
+
+Application email producers submit tasks to `email-messages`; only `EmailConsumer` calls the SMTP
+`EmailService`:
+
+| Entry point | Dispatch path | Payload type |
+| --- | --- | --- |
+| Registration/password reset, including resends | `AuthenticationServiceImpl` → `EmailProducer.sendOtpEmailTask()` | `OTP` |
+| Email/phone changes, including resends | `UserServiceImpl` → `EmailProducer.sendOtpEmailTask()` | `OTP` |
+| `POST /api/admin/emails/send` | `AdminEmailController` → `AdminServiceImpl.sendEmail()` → `EmailProducer.sendTextEmailTask()` | `TEXT` |
+
+The existing `EmailPayload` includes an `eventId`. `EmailConsumer` uses the shared Redis
+deduplication service with a 24-hour completion marker, calls the matching SMTP method, then manually
+acknowledges the delivery. The existing retry-topic policy remains 10 total attempts with 30-second
+backoff and `NO_DLT`; the chat save DLT/parking policy does not apply to email.
+
+OTP values, Redis keys, TTLs, and resend cooldowns are unchanged by this routing change. The worker
+currently does not revalidate whether a queued OTP has expired or been replaced before sending it.
+
+Dispatch methods currently do not await the `CompletableFuture` returned by `EmailProducer`. The
+administrative endpoint retains its existing HTTP 200 response and one-recipient request format. This
+response does not confirm broker acceptance or SMTP delivery. Asynchronous publication failures are
+logged by the producer; they cannot change an HTTP response that has already been returned. Waiting
+for broker confirmation, SMTP timeouts, email DLT recovery, and OTP freshness checks are separate work.

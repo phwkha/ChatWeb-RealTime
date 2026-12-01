@@ -4,12 +4,14 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.web.backend.config.localresolverconfig.Translator;
 import com.web.backend.controller.request.EmailRequest;
 import com.web.backend.jwt.JwtAuthenticationFilter;
-import com.web.backend.service.EmailService;
+import com.web.backend.service.AdminService;
 import com.web.backend.service.JwtService;
 import com.web.backend.service.UserServiceDetail;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.security.oauth2.client.OAuth2ClientAutoConfiguration;
 import org.springframework.boot.autoconfigure.security.oauth2.client.servlet.OAuth2ClientWebSecurityAutoConfiguration;
@@ -28,6 +30,8 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -56,7 +60,7 @@ class AdminEmailControllerTest {
     private ObjectMapper objectMapper;
 
     @MockitoBean
-    private EmailService emailService;
+    private AdminService adminService;
 
     @MockitoBean
     private JwtService jwtService;
@@ -95,7 +99,31 @@ class AdminEmailControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
 
-        verify(emailService).sendTextEmail("test@gmail.com", "Test Subject", "Test Content");
+        verify(adminService).sendEmail(argThat(payload ->
+                payload.getTo().equals("test@gmail.com")
+                        && payload.getSubject().equals("Test Subject")
+                        && payload.getText().equals("Test Content")));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "invalid-address, Subject, Body",
+            "user@example.com, , Body",
+            "user@example.com, Subject, "
+    })
+    @WithMockUser
+    void invalidEmailRequestsAreRejectedBeforeDispatch(String to, String subject, String text) throws Exception {
+        EmailRequest request = new EmailRequest();
+        request.setTo(to);
+        request.setSubject(subject);
+        request.setText(text);
+
+        mockMvc.perform(post("/api/admin/emails/send")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isBadRequest());
+
+        verifyNoInteractions(adminService);
     }
 
     @Test

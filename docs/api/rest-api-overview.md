@@ -110,12 +110,12 @@ Provides self-service profile updates, credential management, language selection
 | `POST` | `/api/users/address` | Adds a new address entry. |
 | `PUT` | `/api/users/address/{addressId}` | Updates an existing address. |
 | `DELETE` | `/api/users/address/{addressId}` | Deletes an address entry. |
-| `POST` | `/api/users/initiate-email-change` | Initiates email address update; sends verification OTP to the new email. |
+| `POST` | `/api/users/initiate-email-change` | Initiates email address update; publishes an OTP email task to Kafka for the new email. |
 | `POST` | `/api/users/verify-email-change` | Validates OTP and completes email update (re-indexes Redis Cuckoo Filter). |
-| `POST` | `/api/users/resend-email-verification` | Resends verification OTP for pending email update. |
-| `POST` | `/api/users/initiate-phone-change` | Initiates phone number update. |
+| `POST` | `/api/users/resend-email-verification` | Publishes a new OTP email task to Kafka for the pending email update. |
+| `POST` | `/api/users/initiate-phone-change` | Initiates phone number update; publishes an OTP task to Kafka for delivery to the user's current email. |
 | `POST` | `/api/users/verify-phone-change` | Validates OTP and updates phone number. |
-| `POST` | `/api/users/resend-phone-change-verification` | Resends verification OTP for pending phone update. |
+| `POST` | `/api/users/resend-phone-change-verification` | Publishes a new OTP email task to Kafka for the pending phone update. |
 
 ---
 
@@ -258,7 +258,13 @@ Restricted to administrative personnel. Standard system roles are **`USER`** and
 
 | Method | Endpoint | Authority | Description |
 | :--- | :--- | :--- | :--- |
-| `POST` | `/api/admin/emails/send` | `ADMIN_SEND_EMAIL` | Dispatches individual email directly via `EmailService`. Requires `ADMIN_SEND_EMAIL` authority. |
+| `POST` | `/api/admin/emails/send` | `ADMIN_SEND_EMAIL` | Submits an individual text email via `AdminService` and `EmailProducer` to Kafka topic `email-messages`; `EmailConsumer` performs SMTP delivery. |
+
+The request remains `{ "to": "user@example.com", "subject": "...", "text": "..." }`, and the response
+remains HTTP 200 with `ApiResponse<Void>`. The handler returns after submitting the publish attempt;
+it currently does not wait for broker acknowledgment or SMTP delivery. A later asynchronous publish
+failure is logged by the producer. See [email dispatch](kafka-event-catalog.md#43-unified-email-dispatch)
+for the consumer and retry policy.
 
 ---
 

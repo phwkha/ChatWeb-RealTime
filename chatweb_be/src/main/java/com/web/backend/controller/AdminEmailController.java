@@ -3,7 +3,7 @@ package com.web.backend.controller;
 import com.web.backend.config.localresolverconfig.Translator;
 import com.web.backend.controller.request.EmailRequest;
 import com.web.backend.controller.response.ApiResponse;
-import com.web.backend.service.EmailService;
+import com.web.backend.service.AdminService;
 
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -25,7 +25,7 @@ import org.springframework.web.bind.annotation.RestController;
 @Slf4j(topic = "ADMIN-EMAIL-CONTROLLER")
 public class AdminEmailController {
 
-    private final EmailService emailService;
+    private final AdminService adminService;
 
     private static final String SUCCESS_EMAIL_SENDING_STRING = "success.email.sending";
 
@@ -35,7 +35,7 @@ public class AdminEmailController {
     public ResponseEntity<ApiResponse<Void>> sendEmail(@RequestBody @Valid EmailRequest request) {
         log.debug("Email dispatch requested for recipient '{}'", request.getTo());
 
-        emailService.sendTextEmail(request.getTo(), request.getSubject(), request.getText());
+        adminService.sendEmail(request);
 
         return ResponseEntity.ok(ApiResponse.success(
                 HttpStatus.OK.value(),

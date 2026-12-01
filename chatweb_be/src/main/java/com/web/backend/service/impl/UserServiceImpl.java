@@ -15,6 +15,7 @@ import com.web.backend.exception.custom.PasswordMismatchException;
 import com.web.backend.exception.custom.ResourceConflictException;
 import com.web.backend.exception.custom.ResourceNotFoundException;
 import com.web.backend.kafka.payload.FriendPayload;
+import com.web.backend.kafka.producer.EmailProducer;
 import com.web.backend.mapper.UserMapper;
 import com.web.backend.model.postgres.AddressEntity;
 import com.web.backend.model.postgres.UserEntity;
@@ -23,7 +24,6 @@ import com.web.backend.repository.MessageRepository;
 import com.web.backend.repository.UserRepository;
 import com.web.backend.repository.FriendshipRepository;
 import com.web.backend.service.CuckooFilterService;
-import com.web.backend.service.EmailService;
 import com.web.backend.service.StorageService;
 import com.web.backend.service.UserService;
 import lombok.RequiredArgsConstructor;
@@ -52,7 +52,7 @@ public class UserServiceImpl implements UserService {
 
     private final MessageRepository messageRepository;
 
-    private final EmailService emailService;
+    private final EmailProducer emailKafkaProducer;
 
     private final StorageService storageService;
 
@@ -188,7 +188,7 @@ public class UserServiceImpl implements UserService {
 
         redisTemplate.opsForValue().set(redisKey, redisValue, expirationMinutes, TimeUnit.MINUTES);
 
-        emailService.sendOtpEmail(targetEmail, user.getUsername(), otp);
+        emailKafkaProducer.sendOtpEmailTask(targetEmail, user.getUsername(), otp);
     }
 
     @Override
@@ -499,7 +499,7 @@ public class UserServiceImpl implements UserService {
                 usernameForMail = u.get().getUsername();
         }
         redisTemplate.opsForValue().set(cooldownKey, ONE_STRING, 60, TimeUnit.SECONDS);
-        emailService.sendOtpEmail(emailToSend, usernameForMail, newOtp);
+        emailKafkaProducer.sendOtpEmailTask(emailToSend, usernameForMail, newOtp);
         log.info("Resent {} OTP to '{}'", type, emailToSend);
     }
 }
