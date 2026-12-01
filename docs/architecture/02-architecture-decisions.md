@@ -40,15 +40,15 @@ Implement the **Write-Behind Pattern** using **Apache Kafka** with **Dual Compet
 sequenceDiagram
     autonumber
     actor Client as Client A
-    participant Backend as ChatService / RestControllers
+    participant Backend as ChatController / ChatService
     participant Kafka as Kafka (chat-messages)
     participant FastPush as ChatConsumer (chat-websocket-group)
     participant BatchSave as DBWriteBehindConsumer (chat-save-group)
     participant Mongo as MongoDB (messages)
     actor Recipient as Client B
 
-    Client->>Backend: CREATE (WebSocket) or EDIT/REVOKE/REACT (REST)
-    Backend->>Backend: Check RateLimit & Idempotency
+    Client->>Backend: CREATE / EDIT / REVOKE / REACT (WebSocket)
+    Backend->>Backend: Validate, rate limit, deduplicate CREATE by localId
     Backend->>Kafka: Publish ChatMessageAvro to "chat-messages"
     
     par Stream 1: Fast-Push (<10ms latency)
@@ -56,8 +56,10 @@ sequenceDiagram
         FastPush->>FastPush: ConsumerDeduplicationService.executeOnce(eventId, action)
         alt Action is CREATE
             FastPush->>Recipient: Dispatch via WebSocket (/user/queue/messages)
+            FastPush->>Client: Echo message with localId (/user/queue/messages)
         else Action is EDIT / REVOKE / REACT
             FastPush->>Recipient: Dispatch via WebSocket (/user/queue/notifications)
+            FastPush->>Client: Confirm update (/user/queue/notifications)
         end
     and Stream 2: Write-Behind (Bulk Persistence)
         Kafka->>BatchSave: Poll batch of up to 200 records
@@ -67,7 +69,7 @@ sequenceDiagram
 
 1. **Fast-Push Stream (`chat-websocket-group`)**:
    - Single-record consumption configured with `concurrency = 4` and `@RetryableTopic` backoff (10 attempts, starting at 200ms and doubling up to 30 seconds).
-   - Resolves target server node and pushes real-time payloads to the recipient over WebSocket (`/user/queue/messages` for new chat messages, `/user/queue/notifications` for edits, revocations, and reactions).
+   - Resolves target server nodes and pushes real-time payloads to both participants (`/user/queue/messages` for new chat messages, `/user/queue/notifications` for edits, revocations, and reactions). The frontend completes a mutation when its matching consumer update arrives; the service sends no extra success ACK.
 2. **Write-Behind Stream (`chat-save-group`)**:
    - Batch consumption configured with `concurrency = 2`, polling up to 200 messages per batch with a 500ms max fetch wait.
    - Executes non-blocking unordered bulk operations into MongoDB: `bulkOps.insert()` for `CREATE`, and `bulkOps.upsert()` for `EDIT`, `REVOKE`, and `REACT`.
@@ -77,6 +79,7 @@ sequenceDiagram
 ### Trade-offs
 - **Advantages**: Sub-10ms delivery to online users; MongoDB is insulated from traffic spikes by Kafka's durable disk-backed buffer; bulk database writes minimize network round trips and indexing overhead.
 - **Disadvantages**: In extreme scenarios where MongoDB crashes simultaneously with a broker disruption, a message might appear on the recipient's screen briefly before being permanently committed to disk (mitigated by the DLT rescue consumer).
+- The two consumer groups run independently, so a WebSocket confirmation does not confirm MongoDB persistence. Missing confirmations are treated as uncertain on the frontend and reconciled by reads, without automatic mutation replay. Reactions persist in the message document, without creating PostgreSQL notification rows.
 
 ---
 

@@ -94,7 +94,7 @@ graph TB
 - 2-broker Kafka cluster operating in **KRaft (Kafka Raft Metadata)** mode, eliminating external ZooKeeper dependencies.
 - Integrated with **Confluent Schema Registry** to enforce binary **Apache Avro** schemas on critical real-time topics (`chat-messages`).
 - **Asynchronous Dual-Consumer Separation**:
-  - **Fast-Push Consumer Group** (`chat-websocket-group`): Transports the full message lifecycle (`CREATE`, `EDIT`, `REVOKE`, `REACT`) for sub-10ms delivery to online recipients over WebSocket.
+  - **Fast-Push Consumer Group** (`chat-websocket-group`): Transports the full message lifecycle (`CREATE`, `EDIT`, `REVOKE`, `REACT`) to both chat participants over WebSocket. The frontend uses the actor's matching update to complete a mutation, independently of MongoDB persistence.
   - **Write-Behind Batch Consumer Group** (`chat-save-group`): Batches inserts (`CREATE`) and upserts (`EDIT`, `REVOKE`, `REACT`) for bulk persistence into MongoDB, shielding the primary database from write spikes.
   - **Dead Letter Topic (DLT)** (`chat-messages-save-dlt`): Isolates persistence failures for container-level retry (`FixedBackOff(5000L, 5L)`) and recovery without blocking event flow.
 

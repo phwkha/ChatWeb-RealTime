@@ -72,6 +72,13 @@ This document catalogs all Apache Kafka topics, binary serialization contracts (
 
 *Binary Serialization Advantage*: Using Apache Avro with Confluent Schema Registry compresses payload sizes up to 70% compared to raw JSON strings, maximizing Kafka broker throughput.
 
+`notificationId` remains nullable in Avro for compatibility with queued records. Message mutation
+pushes omit notification identifiers, and `ChatMessageResponse` no longer exposes that field.
+`actionBy` becomes `relatedUsername` in the WebSocket envelope, identifying the user who performed
+the action. `ChatConsumer` sends edit/revoke/react updates to both participants; the frontend uses
+the actor's matching update to complete its pending action. No reaction notification is written to
+PostgreSQL. `DatabaseWriteBehindConsumer` persists the reaction map independently in MongoDB.
+
 ---
 
 ## 4. Resilience & Fault Tolerance Strategies
@@ -80,18 +87,23 @@ This document catalogs all Apache Kafka topics, binary serialization contracts (
 Implemented in `ChatConsumer.java`:
 ```java
 @RetryableTopic(
-    attempts = "5",
-    backoff = @Backoff(delay = 200),
+    attempts = "10",
+    backoff = @Backoff(delay = 200, multiplier = 2, maxDelay = 30000),
     sameIntervalTopicReuseStrategy = SameIntervalTopicReuseStrategy.SINGLE_TOPIC,
     dltStrategy = DltStrategy.NO_DLT,
-    autoCreateTopics = "true"
+    autoCreateTopics = "true",
+    kafkaTemplate = "avroChatKafkaTemplate",
+    numPartitions = "12",
+    replicationFactor = "2"
 )
 @KafkaListener(topics = "${spring.kafka.topic.chat.messages}", groupId = "${spring.kafka.topic.chat.messages-group-id}")
 public void listenChatMessages(
     @Payload ChatMessageAvro message,
     @Header(name = KafkaHeaders.RECEIVED_KEY, required = false) String conversationKey) { ... }
 ```
-- In the event of transient network hiccups or temporary socket routing delays, the consumer automatically retries up to 5 times with a 200ms fixed backoff before surfacing an error.
+- Transient routing failures are retried for up to 10 attempts, starting at 200ms with exponential
+  backoff capped at 30 seconds. The frontend's 30-second confirmation timeout can expire first; it
+  treats the result as unconfirmed and accepts a later update without automatically resending.
 
 ### 4.1b. Consumer-Side Idempotency via `ConsumerDeduplicationService`
 Consumers (`ChatConsumer`, `FriendConsumer`, `UpdateMessageConsumer`, and `EmailConsumer`) use `ConsumerDeduplicationService.executeOnce()` to claim work before processing and record completion only after the side effect succeeds.

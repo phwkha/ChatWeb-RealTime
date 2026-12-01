@@ -142,6 +142,166 @@ Violations return an `ErrorSocketResponse` to `/user/queue/errors` with code `42
 
 ---
 
+### 3.4. Edit, revoke and react (same flow as new chat messages)
+
+`ChatController` receives a separate, existing request DTO for each command and forwards it to
+`ChatService`. Its three methods return `void`. Business validation, cache updates, publishing,
+and `CompletableFuture` callbacks are handled in `ChatServiceImpl`.
+New messages and these three actions use `whenCompleteAsync(..., taskExecutor)` to run
+Kafka result handling on the existing worker pool. Controllers do not wait for the future.
+These three mutations are WebSocket-only; their former HTTP endpoints have been removed.
+
+| Destination | Request DTO | Required fields | Rate limit per user |
+| --- | --- | --- | --- |
+| `/app/chat/editMessage` | `EditMessageRequest` | `messageId`, `recipient`, `newContent` | 20/min |
+| `/app/chat/revokeMessage` | `RevokeMessageRequest` | `messageId`, `recipient` | 20/min |
+| `/app/chat/reactToMessage` | `ReactionRequest` | `messageId`, `recipient`; `reactionType` is nullable | 30/min |
+
+Edit request:
+
+```json
+{
+  "messageId": "65e52a8c1f938b29c8e1a123",
+  "recipient": "bob_smith",
+  "newContent": "Updated text"
+}
+```
+
+Revoke request:
+
+```json
+{
+  "messageId": "65e52a8c1f938b29c8e1a123",
+  "recipient": "bob_smith"
+}
+```
+
+React request (`reactionType: null` removes the actor's reaction):
+
+```json
+{
+  "messageId": "65e52a8c1f938b29c8e1a123",
+  "recipient": "bob_smith",
+  "reactionType": "HEART"
+}
+```
+
+Both participants subscribe to `/user/queue/notifications` for successful message updates and to
+`/user/queue/errors` for failures. The service does not send a separate success acknowledgment.
+`ChatConsumer` sends the existing `SocketNotificationResponse<ChatMessageResponse>` to both the actor
+and the other participant:
+
+```json
+{
+  "type": "EDIT_MESSAGE",
+  "relatedUsername": "alice_smith",
+  "message": "Message edited",
+  "data": {
+    "id": "65e52a8c1f938b29c8e1a123",
+    "sender": "alice_smith",
+    "recipient": "bob_smith",
+    "content": "Updated text",
+    "edited": true
+  }
+}
+```
+
+The update type is `EDIT_MESSAGE`, `REVOKE_MESSAGE`, or `REACT_MESSAGE`. User destinations deliver to
+all of the user's connected sessions. Edit and revoke events are transient updates without a database
+notification. Removing a reaction also sends an update without creating a notification, including when
+other users' reactions remain in the message's reactions map.
+
+`ChatConsumer` and `DatabaseWriteBehindConsumer` consume the same Kafka topic using separate groups.
+They run independently: `ChatConsumer` sends the update to both participants immediately, while
+`DatabaseWriteBehindConsumer` persists the message's reaction map in MongoDB. No reaction notification
+is created in PostgreSQL, and there is no internal event or wait for a notification ID. Message mutation
+updates have no notification ID, including when an older queued record still carries one.
+
+Reaction updates do not add an item to the frontend notification list or increment its unread badge.
+Previously stored reaction notifications remain readable through the notification API; this change
+stops creating new records and does not delete historical data.
+
+If publishing fails, the service invalidates the conversation's Redis message cache and uses
+`WebSocketErrorHandler`. Business validation and permission errors are thrown with the original request
+and handled by `@MessageExceptionHandler`. Rate-limit errors follow new chat messages: `request` is null.
+Asynchronous producer errors are handled on `taskExecutor` and include the original request.
+
+A successful WebSocket update confirms that the push consumer processed the event. Message mutation
+updates do not confirm MongoDB persistence because the push and persistence consumer groups run independently.
+
+#### Frontend lifecycle
+
+`ChatPage` connects `useConversationMessages` to `useChatRealtime`, `useMessageActions`, and
+`useChatSocket`. Each action sends its own request DTO to the destination above. There are no HTTP
+mutation calls and no separate success-ACK subscription.
+
+- `useChatSocket` returning `true` means the frame was published locally. It does not complete the UI action.
+- `useMessageActions` keeps at most one pending action per message and conversation in this browser tab.
+  Its promise completes when the consumer update matches the action type, `data.id`, actor
+  (`relatedUsername`), participants, and requested content/reaction/deleted state. Updates from other
+  tabs still update message state, but a different requested state does not complete the pending action.
+- The editor and revoke dialog stay pending until confirmation. A scoped rejection leaves the edit draft
+  available. Reactions update optimistically; on a definite rejection only the current user's reaction
+  is restored, preserving newer content and other users' reactions.
+- Consumer notifications apply confirmed message state and quoted-message updates in `useChatRealtime`.
+  Awaiting UI handlers only finish their pending state; they do not reapply an older snapshot over a
+  newer notification.
+- Scoped `/user/queue/errors` payloads reject the matching action. An error without `request` cannot be
+  assigned to a specific command: pending actions become unconfirmed, are reconciled by reading
+  `GET /api/messages/{id}`, and share one error toast. An unrelated outgoing chat message is not deleted.
+- The confirmation timeout is 30 seconds. Timeout, connection loss, or transport exceptions also mark
+  the outcome as unconfirmed and read the affected message again. A newer consumer update takes
+  precedence over an in-flight reconciliation read. A failed read leaves the result unconfirmed.
+- Commands are not automatically resent after timeout or reconnect. Late consumer updates still apply.
+  Reconnect also refreshes the selected conversation through the existing history API. Reads reflect
+  the state available at that time; they are not a MongoDB persistence acknowledgment.
+- Switching conversations keeps results attached to the original recipient. Account changes and
+  unmount cancel pending promises silently. Cached quoted messages follow edits and revocations,
+  including clearing revoked attachments and reactions.
+
+The protocol has no client-generated mutation ID. Matching uses the request fields and resulting
+state; identical actions from another tab cannot be distinguished. History, search, read receipts,
+individual-message reads, and media uploads continue to use HTTP.
+
+#### Verification
+
+Run from `chatweb_fe`:
+
+```sh
+npm test
+npm run lint
+npm run build
+```
+
+Focused WebSocket mutation coverage:
+
+```sh
+npm test -- src/hooks/__tests__/useChatSocket.test.js src/hooks/__tests__/useMessageActions.test.js src/hooks/__tests__/messageActionsIntegration.test.js src/hooks/__tests__/useConversationMessages.test.js src/hooks/__tests__/useNotifications.test.js
+```
+
+The integration tests run the real message, realtime, and notification hooks with mocked STOMP transport
+and HTTP reads. They verify the three DTOs, consumer confirmation, reaction removal, scoped/unscoped
+errors, late updates, conversation switching, quoted content, and absence of new notification badges.
+The action-hook tests also cover disconnects, timeout, duplicate sends, and cancellation. These tests
+do not connect to a running Kafka cluster.
+
+For a live check, run the backend with Kafka, Redis, and MongoDB, then sign in as two accepted friends:
+
+| Scenario | Expected result |
+| --- | --- |
+| Edit, revoke, add/change/remove reaction | The Network panel shows the corresponding STOMP SEND; both clients receive the consumer update; no HTTP mutation request is sent. |
+| Revoke a message with an attachment or quoted reply | The message and cached quote lose content, attachments, and reactions on both clients. |
+| Trigger an edit/revoke permission error | One error toast appears; the editor draft or revoke dialog remains available. |
+| Exceed the mutation rate limit while another chat send is pending | The mutation leaves pending state, reads its message, and shows one error; it does not guess which outgoing chat to delete. |
+| Disconnect while awaiting confirmation, then reconnect | The result is unconfirmed, there is no automatic resend, and the conversation is refreshed; a late update still applies. |
+| React while watching the notification bell | The chat reaction changes without adding a notification row, unread badge, or notification sound. |
+
+With a test environment's persistence consumer paused, a push can arrive before MongoDB changes.
+Resume that consumer and verify eventual persistence separately; receiving the push alone does not
+prove the database write succeeded.
+
+---
+
 ## 4. Outbound Destinations (Server $\rightarrow$ Client)
 
 ### 4.1. Private Messages & Delivery Acknowledgment (ACK)
@@ -163,7 +323,6 @@ Violations return an `ErrorSocketResponse` to `/user/queue/errors` with code `42
   "fileUrl": null,
   "fileName": null,
   "fileSize": null,
-  "notificationId": null,
   "timestamp": "2026-09-18T15:30:00.120Z",
   "status": "SENT",
   "isEdited": false,
@@ -198,8 +357,9 @@ The system dispatches 13 distinct notification types (`NotificationsType.java`) 
 
 > [!NOTE]
 > **PostgreSQL Persistence vs Ephemeral Real-Time Events**:
-> Only **3 notification types** persist records in the PostgreSQL `notifications` table (`id != null`, `notificationId != null`): `FRIEND_REQUEST`, `FRIEND_ACCEPTED`, and `REACT_MESSAGE` (when adding an emoji reaction).
-> In contrast, `EDIT_MESSAGE` and `REVOKE_MESSAGE` are emitted strictly as ephemeral WebSocket events (`id: null`, `notificationId: null`) with the updated message entity carried in `data`.
+> New PostgreSQL notification records are created for `FRIEND_REQUEST` and `FRIEND_ACCEPTED`.
+> `EDIT_MESSAGE`, `REVOKE_MESSAGE`, and `REACT_MESSAGE` are transient WebSocket updates carrying the
+> updated message in `data`, with no notification ID. Historical reaction notifications remain readable.
 
 | Notification Type | Target Destination | Description & Payload Contents |
 | :--- | :--- | :--- |
@@ -212,9 +372,9 @@ The system dispatches 13 distinct notification types (`NotificationsType.java`) 
 | `REQUEST_REJECTED` | Requester queue | Alert dispatched when a friend invitation is declined by the addressee (`data: null`). |
 | `USER_ONLINE` | Mutual friends | Dispatched immediately upon WebSocket connection handshake to mutual accepted friends (`relatedUsername: "alice"`, `data: null`). |
 | `USER_OFFLINE` | Mutual friends | Dispatched after the 5-second debounce window expires in `SessionCleanupScheduler` when all user sessions disconnect (`data: null`). |
-| `EDIT_MESSAGE` | Chat recipient | Dispatched when a message is edited, carrying the updated `ChatMessageResponse` in `data` (`id: null`, ephemeral). |
-| `REVOKE_MESSAGE` | Chat recipient | Dispatched when a message is revoked, carrying the updated `ChatMessageResponse` (`deleted: true`) in `data` (`id: null`, ephemeral). |
-| `REACT_MESSAGE` | Chat recipient | Dispatched when an emoji reaction is added/updated, carrying the updated `ChatMessageResponse` (with `reactions` map) in `data` (persisted on addition). |
+| `EDIT_MESSAGE` | Both chat participants | Updated `ChatMessageResponse` in `data`; `data.id` identifies the message. Outer notification identifiers are omitted/null. |
+| `REVOKE_MESSAGE` | Both chat participants | Updated message with `deleted: true` and its message ID in `data`. Outer notification identifiers are omitted/null. |
+| `REACT_MESSAGE` | Both chat participants | Updated message and reaction map after adding, changing, or removing a reaction. Transient; no notification is stored. |
 | `STATUS_MESSAGE` | Original sender | Dispatched upon atomic read receipt watermark upsert. Carries `data: { conversationId, reader, sender, readTimestamp }` (`id: null`). |
 
 #### Sample Payloads:
@@ -251,8 +411,6 @@ The system dispatches 13 distinct notification types (`NotificationsType.java`) 
 3. **Message Mutation (`EDIT_MESSAGE` / `REVOKE_MESSAGE` / `REACT_MESSAGE`)**:
 ```json
 {
-  "id": 231,
-  "notificationId": 231,
   "type": "REACT_MESSAGE",
   "relatedUsername": "bob_smith",
   "message": "has reacted to a message",

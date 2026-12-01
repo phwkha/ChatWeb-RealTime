@@ -83,11 +83,6 @@ public class ChatConsumer {
                 if (messageResponse == null) {
                     return;
                 }
-                Long notificationId = message.getNotificationId();
-                if (notificationId != null) {
-                    messageResponse.setNotificationId(notificationId);
-                }
-
                 if (action == ActionType.CREATE) {
                     webSocketRoutingService.routeMessage(recipient, QUEUE_MESSAGES_STRING, messageResponse);
                     if (messageResponse.getMessageType() != MessageType.TYPING) {
@@ -105,8 +100,6 @@ public class ChatConsumer {
 
                     SocketNotificationResponse<ChatMessageResponse> notification = SocketNotificationResponse
                             .<ChatMessageResponse>builder()
-                            .id(notificationId)
-                            .notificationId(notificationId)
                             .type(metadata.type())
                             .relatedUsername(actionPerformer)
                             .message(Translator.tolocale(metadata.messageKey()))
@@ -114,8 +107,11 @@ public class ChatConsumer {
                             .build();
 
                     webSocketRoutingService.routeMessage(otherParticipant, QUEUE_NOTIFICATIONS_STRING, notification);
+                    if (!actionPerformer.equals(otherParticipant)) {
+                        webSocketRoutingService.routeMessage(actionPerformer, QUEUE_NOTIFICATIONS_STRING, notification);
+                    }
                     log.debug(
-                            "Dispatched update notification [action='{}'] to otherParticipant '{}' (actionPerformer='{}')",
+                            "Dispatched update notification [action='{}'] to '{}' and '{}'",
                             action, otherParticipant, actionPerformer);
                 }
             });

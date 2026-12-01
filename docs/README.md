@@ -21,6 +21,7 @@ The documentation suite is structured into three specialized domains:
   - *ADR-08*: Watermark-Based Read Receipts with MongoDB `$max` Upsert & Real-Time Fanout.
 - 🔄 **[03. Core Business Sequence Diagrams](architecture/03-sequence-diagrams.md)**: Detailed Mermaid sequence diagrams for:
   - Real-Time Chat Pipeline (Deduplication $\rightarrow$ Fast-Push $\rightarrow$ Bulk Write-Behind $\rightarrow$ DLT).
+  - Edit, revoke, and reaction commands (WebSocket consumer confirmation and independent persistence).
   - Authentication, Token Rotation, and Single Sign-Out (`token_version` revocation).
   - Distributed Presence Lifecycle & 5-Second Debounce Queue.
   - Friend Request & Real-Time Notification Pipeline.
@@ -39,6 +40,7 @@ The documentation suite is structured into three specialized domains:
 
 ### 3. Protocols, Event Catalogs & API Contracts
 - 🔌 **[WebSocket & STOMP Protocol Specification](api/websocket-stomp-spec.md)**: Handshake endpoint (`/ws`), SockJS fallback, JWT authentication in CONNECT frames, destination prefix conventions (`/app`, `/topic`, `/user/queue`), payload contracts, and standardized STOMP error handling.
+  - [Frontend mutation lifecycle and verification](api/websocket-stomp-spec.md#frontend-lifecycle): Pending actions, scoped errors, timeout/disconnect reconciliation, automated tests, and live checks.
 - ⚡ **[Kafka Event Catalog & Avro Specifications](api/kafka-event-catalog.md)**: Cluster topology (2 KRaft brokers, Confluent Schema Registry), complete topic catalog, Apache Avro schema (`ChatMessageAvro.avsc`), `@RetryableTopic` backoff, batch Write-Behind, and Dead Letter Topic (`chat-messages-save-dlt`) fault recovery.
 - 🌐 **[REST API Overview & Integration Guide](api/rest-api-overview.md)**: Standard envelope format (`ApiResponse<T>`), idempotency headers (`X-Idempotency-Key`), error structures, Swagger UI integration, and exhaustive endpoint catalogs across Auth, Users, Search, Friends, Messages, Media Uploads, Notifications, User Reports, Admin Moderation, Roles, and Administration.
 

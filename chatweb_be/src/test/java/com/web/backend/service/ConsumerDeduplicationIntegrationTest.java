@@ -249,6 +249,49 @@ class ConsumerDeduplicationIntegrationTest {
     }
 
     @Test
+    void slowOrFailedPersistenceDoesNotBlockRealtimeReactionDelivery() throws Exception {
+        WebSocketRoutingService routing = mock(WebSocketRoutingService.class);
+        MessageMapper mapper = mock(MessageMapper.class);
+        when(mapper.avroToResponse(any())).thenAnswer(invocation -> ChatMessageResponse.builder()
+                .id("message-1").sender("alice").recipient("bob").build());
+        when(mapper.toEntity(any(ChatMessageAvro.class))).thenReturn(new com.web.backend.model.mongodb.ChatMessage());
+        var mongo = mock(org.springframework.data.mongodb.core.MongoTemplate.class);
+        var bulk = mock(org.springframework.data.mongodb.core.BulkOperations.class);
+        when(mongo.bulkOps(org.springframework.data.mongodb.core.BulkOperations.BulkMode.UNORDERED,
+                com.web.backend.model.mongodb.ChatMessage.class)).thenReturn(bulk);
+        var database = new com.web.backend.kafka.consumer.DatabaseWriteBehindConsumer(mongo, mapper);
+        ChatConsumer push = new ChatConsumer(mock(SimpMessagingTemplate.class), mapper, routing, service);
+        ChatMessageAvro event = chatEvent("REACT");
+        event.setMessageType("CHAT");
+        event.setActionBy("alice");
+        event.setReactions(java.util.Map.of("alice", "HEART"));
+        CountDownLatch saving = new CountDownLatch(1);
+        CountDownLatch finishSaving = new CountDownLatch(1);
+        var unavailable = new IllegalStateException("MongoDB unavailable");
+        when(bulk.execute()).thenAnswer(invocation -> {
+            saving.countDown();
+            if (!finishSaving.await(5, TimeUnit.SECONDS)) throw new AssertionError("Database task was not released");
+            throw unavailable;
+        });
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var persistence = executor.submit(() -> database.handleDbPersistence(List.of(event)));
+            try {
+                assertThat(saving.await(5, TimeUnit.SECONDS)).isTrue();
+                push.listenChatMessages(event, "alice_bob");
+                verify(routing).routeMessage(eq("alice"), eq("/queue/notifications"), any());
+                verify(routing).routeMessage(eq("bob"), eq("/queue/notifications"), any());
+            } finally {
+                finishSaving.countDown();
+            }
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> persistence.get(5, TimeUnit.SECONDS))
+                    .hasCause(unavailable);
+        }
+        push.listenChatMessages(event, "alice_bob");
+        verify(routing, times(1)).routeMessage(eq("alice"), eq("/queue/notifications"), any());
+        verify(routing, times(1)).routeMessage(eq("bob"), eq("/queue/notifications"), any());
+    }
+
+    @Test
     void legacyMarkersAndOtherConsumerNamesDoNotSuppressNewClaims() {
         redis.opsForValue().set("kafka:dedup:email:event", "COMPLETED");
         assertThat(service.tryAcquire("email", "event", Duration.ofSeconds(5)).status()).isEqualTo(Status.ACQUIRED);

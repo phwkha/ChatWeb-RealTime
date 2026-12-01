@@ -267,7 +267,7 @@ export function getQuotedMessagePreview(message, t) {
 export const PERSISTED_NOTIFICATION_TYPES = new Set([
   'FRIEND_REQUEST',
   'FRIEND_ACCEPTED',
-  'REACT_MESSAGE',
+  'REACT_MESSAGE', // Historical records returned by the API; new reactions are realtime only.
 ])
 
 export function isPersistedNotification(notification) {

@@ -392,7 +392,7 @@ describe('useConversationMessages', () => {
     document.body.removeChild(mockEl)
   })
 
-  it('saves message edit via PUT /api/messages/edit without error when passed message directly', async () => {
+  it('waits for the WebSocket edit result before closing the editor', async () => {
     vi.mocked(apiClient.apiRequest).mockImplementation((url) => {
       if (url.includes('/api/messages/private')) {
         return Promise.resolve({
@@ -403,18 +403,14 @@ describe('useConversationMessages', () => {
           },
         })
       }
-      if (url === '/api/messages/edit') {
-        return Promise.resolve({
-          data: { id: 'msg-1', sender: 'alice', recipient: 'bob', content: 'Edited Hello' },
-          message: 'Message edited successfully',
-        })
-      }
       return Promise.resolve({ data: null })
     })
 
     const user = { username: 'alice' }
     const selectedUser = { username: 'bob' }
     const showToast = vi.fn()
+    let confirmEdit
+    const editMessage = vi.fn(() => new Promise((resolve) => { confirmEdit = resolve }))
 
     const { result } = renderHook(() =>
       useConversationMessages({
@@ -424,6 +420,7 @@ describe('useConversationMessages', () => {
         connectionState: 'connected',
         blockedMessageIntervals: {},
         sendPrivateMessage: vi.fn(),
+        editMessage,
         sendTypingStatus: vi.fn(),
         showToast,
         t: (k) => k,
@@ -442,17 +439,22 @@ describe('useConversationMessages', () => {
       result.current.setEditingMessageContent('Edited Hello')
     })
 
-    await act(async () => {
-      await result.current.saveMessageEdit(message)
+    let saving
+    act(() => { saving = result.current.saveMessageEdit(message) })
+    expect(editMessage).toHaveBeenCalledWith({
+      messageId: 'msg-1', recipient: 'bob', newContent: 'Edited Hello',
     })
+    expect(result.current.messageActionPending).toBe(true)
+    expect(result.current.editingMessageId).toBe('msg-1')
+    expect(showToast).not.toHaveBeenCalled()
+    expect(apiClient.apiRequest.mock.calls.some(([url]) => /messages\/(edit|revoke|reaction)/.test(url))).toBe(false)
 
-    expect(apiClient.apiRequest).toHaveBeenCalledWith('/api/messages/edit', {
-      method: 'PUT',
-      body: {
-        messageId: 'msg-1',
-        recipient: 'bob',
-        newContent: 'Edited Hello',
-      },
+    await act(async () => {
+      confirmEdit({
+        data: { id: 'msg-1', sender: 'alice', recipient: 'bob', content: 'Edited Hello' },
+        message: 'Message edited successfully',
+      })
+      await saving
     })
     expect(result.current.editingMessageId).toBeNull()
     expect(result.current.editingMessageContent).toBe('')

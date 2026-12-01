@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { apiRequest, getErrorMessage } from '../services/apiClient.js'
 import { useChatSocket } from './useChatSocket.js'
+import { useMessageActions } from './useMessageActions.js'
 import {
   broadcastWatermarkRead,
   isDisplayableChatMessage,
@@ -27,6 +28,7 @@ export function useChatRealtime({
   setMessagesByUser,
   messagesByUserRef,
   recordMessageEdit,
+  updateReplyMessageCache,
   removeRateLimitedMessage,
   loadConversation,
   scheduleConnectionSync,
@@ -43,6 +45,7 @@ export function useChatRealtime({
   const selectedRef = useRef(selectedUser)
   const activeSectionRef = useRef(activeSection)
   const socketSenderRef = useRef(null)
+  const messageActionsRef = useRef(null)
   const typingTimeoutsRef = useRef(new Map())
   const readAckTimersRef = useRef(new Map())
   const pendingMarkReadRef = useRef(new Set())
@@ -185,7 +188,8 @@ export function useChatRealtime({
     }
     if ((isEdit || isRevoke || isReaction) && notification.data && currentUser) {
       const data = isEdit ? { ...notification.data, edited: true, isEdited: true }
-        : isRevoke ? { ...notification.data, content: '', fileUrl: null, fileName: null, fileSize: null, reactions: null, deleted: true, isDeleted: true }
+        : isRevoke ? { ...notification.data, content: '', fileUrl: null, fileName: null, fileSize: null, reactions: null,
+          deleted: true, isDeleted: true, reacted: false, isReacted: false }
         : notification.data
       const peer = data.sender === currentUser.username ? data.recipient : data.sender
       if (isEdit) {
@@ -193,8 +197,10 @@ export function useChatRealtime({
         if (prev && prev.content !== data.content) recordMessageEdit(prev)
       }
       setMessagesByUser((cur) => ({ ...cur, [peer]: upsertMessage(cur[peer] || [], data) }))
+      updateReplyMessageCache?.(data)
+      messageActionsRef.current?.handleNotification({ ...notification, data })
     }
-  }, [blockedMessageIntervals, currentUser, messagesByUserRef, onRealtimeNotification, playNotificationSound, recordMessageEdit, scheduleConnectionSync, setMessagesByUser, showToast, updatePeerPresence])
+  }, [blockedMessageIntervals, currentUser, messagesByUserRef, onRealtimeNotification, playNotificationSound, recordMessageEdit, scheduleConnectionSync, setMessagesByUser, showToast, updatePeerPresence, updateReplyMessageCache])
 
   const handleWorldMessage = useCallback((message) => {
     if (!String(message?.content || '').trim()) return
@@ -209,6 +215,7 @@ export function useChatRealtime({
     if (errorCode === 'TOKEN_EXPIRED' || errorCode === 'TOKEN_INVALID' || errorCode === '401' || errorCode === '4011' || errorCode === '4012') {
       return
     }
+    if (messageActionsRef.current?.handleError(error)) return
     if (errorCode === 'RATE_LIMITED' || errorCode === '429') {
       removeRateLimitedMessage(error)
       showToast(getErrorMessage(error, t('socketError')), 'error')
@@ -241,11 +248,15 @@ export function useChatRealtime({
     }
   }, [blockedMessageIntervals, currentUser?.username, isActivelyViewingConversation, loadConversation, markAsRead])
 
-  const { connectionState, sendPrivateMessage, sendWorldMessage, sendWorldChat } = useChatSocket({
+  const { connectionState, sendPrivateMessage, sendWorldMessage, sendWorldChat, sendEditMessage, sendRevokeMessage, sendReaction } = useChatSocket({
     enabled: Boolean(currentUser), language, subscribeToWorld: true,
     onMessage: handleIncomingMessage, onNotification: handleNotification,
     onWorldMessage: handleWorldMessage, onError: handleSocketError, onConnected: handleSocketConnected,
   })
+  const messageActions = useMessageActions({
+    username: currentUser?.username, connectionState, sendEditMessage, sendRevokeMessage, sendReaction, t,
+  })
+  useEffect(() => { messageActionsRef.current = messageActions }, [messageActions])
   useEffect(() => { socketSenderRef.current = sendPrivateMessage }, [sendPrivateMessage])
 
   useEffect(() => {
@@ -313,6 +324,9 @@ export function useChatRealtime({
     sendPrivateMessage,
     sendWorldMessage,
     sendWorldChat,
+    editMessage: messageActions.editMessage,
+    revokeMessage: messageActions.revokeMessage,
+    reactToMessage: messageActions.reactToMessage,
     unreadCounts,
     unreadCountsRef,
     setUnreadCounts,

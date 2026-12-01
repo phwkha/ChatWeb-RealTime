@@ -38,10 +38,10 @@ public class ChatProducer {
                 messageChat);
         future.whenComplete((result, ex) -> {
             if (ex != null) {
-                log.error("Failed to publish Chat Message (Avro) to Kafka topic '{}'", chatTopic, ex);
-            } else {
-                log.debug("Published Chat Message (Avro) to Kafka topic '{}' [partition={}, offset={}]",
-                        chatTopic, result.getRecordMetadata().partition(), result.getRecordMetadata().offset());
+                log.error(
+                        "Failed to publish Chat Message (Avro) to Kafka topic '{}' [messageId={}, action={}, eventId={}]",
+                        chatTopic, messageChat.getId(), messageChat.getActionType(),
+                        messageChat.getEventId(), ex);
             }
         });
         return future;

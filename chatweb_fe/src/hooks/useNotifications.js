@@ -125,6 +125,9 @@ export function useNotifications({ enabled = true, activeSection, currentUser, p
     const rawType = socketPayload.type || rawData.type
     const type = String(rawType || '').trim().toUpperCase()
 
+    // Reactions update the chat; they no longer create persistent notifications.
+    if (type === 'REACT_MESSAGE') return null
+
     // Filter strictly to notification types stored in BE
     if (!PERSISTED_NOTIFICATION_TYPES.has(type)) {
       return null

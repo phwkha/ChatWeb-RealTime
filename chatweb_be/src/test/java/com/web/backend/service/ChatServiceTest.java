@@ -16,8 +16,10 @@ import static org.mockito.Mockito.when;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayDeque;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -26,9 +28,6 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import com.web.backend.common.SystemMessageType;
-import com.web.backend.controller.request.WorldChatRequest;
-import com.web.backend.model.postgres.RoleEntity;
 import org.springframework.context.support.ResourceBundleMessageSource;
 import org.springframework.data.redis.core.HashOperations;
 import org.springframework.data.redis.core.ListOperations;
@@ -37,12 +36,15 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.data.redis.core.ZSetOperations;
 import org.springframework.kafka.support.SendResult;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import com.web.backend.common.MessageType;
+import com.web.backend.common.SystemMessageType;
 import com.web.backend.common.UserStatus;
 import com.web.backend.config.localresolverconfig.Translator;
 import com.web.backend.controller.request.ChatMessageRequest;
 import com.web.backend.controller.request.MessageSystemRequest;
+import com.web.backend.controller.request.WorldChatRequest;
 import com.web.backend.exception.WebSocketErrorHandler;
 import com.web.backend.exception.custom.AccessForbiddenException;
 import com.web.backend.exception.custom.InvalidDataException;
@@ -54,6 +56,7 @@ import com.web.backend.kafka.producer.ChatProducer;
 import com.web.backend.mapper.MessageMapper;
 import com.web.backend.model.mongodb.ChatMessage;
 import com.web.backend.model.mongodb.SystemMessage;
+import com.web.backend.model.postgres.RoleEntity;
 import com.web.backend.model.postgres.UserEntity;
 import com.web.backend.repository.SystemMessageRepository;
 import com.web.backend.repository.UserRepository;
@@ -97,6 +100,10 @@ class ChatServiceTest {
 
     @BeforeEach
     void setUp() {
+        // StringRedisTemplate also extends RedisTemplate, so bind the two mocks explicitly.
+        ReflectionTestUtils.setField(chatService, "redisTemplate", redisTemplate);
+        ReflectionTestUtils.setField(chatService, "stringRedisTemplate", stringRedisTemplate);
+        ReflectionTestUtils.setField(chatService, "taskExecutor", (Executor) Runnable::run);
         ResourceBundleMessageSource messageSource = mock(ResourceBundleMessageSource.class);
         lenient().when(messageSource.getMessage(anyString(), any(), any())).thenReturn("Mocked Error Message");
         Translator.setStaticMessageSource(messageSource);
@@ -320,6 +327,39 @@ class ChatServiceTest {
         chatService.sendPrivateMessage("sender", request);
 
         verify(webSocketErrorHandler).handleChatError(eq("sender"), eq(request), anyString());
+    }
+
+    @Test
+    void kafkaFailureCleanupRunsOnTheConfiguredExecutorWithTheCapturedErrorMessage() {
+        ArrayDeque<Runnable> tasks = new ArrayDeque<>();
+        ReflectionTestUtils.setField(chatService, "taskExecutor", (Executor) tasks::add);
+        when(userRepository.findUserStatusByUsername("recipient")).thenReturn(Optional.of(UserStatus.ACTIVE));
+        when(friendService.isFriend("sender", "recipient")).thenReturn(true);
+        ChatMessageRequest request = new ChatMessageRequest();
+        request.setRecipient("recipient");
+        request.setContent("Hello!");
+        request.setMessageType(MessageType.CHAT);
+        ChatMessage message = new ChatMessage();
+        message.setMessageType(MessageType.CHAT);
+        when(messageMapper.toEntity(request)).thenReturn(message);
+        CompletableFuture<SendResult<String, ChatMessageAvro>> kafka = new CompletableFuture<>();
+        when(chatProducer.sendChatMessage(any())).thenReturn(kafka);
+
+        chatService.sendPrivateMessage("sender", request);
+        assertThat(tasks).isEmpty();
+        kafka.completeExceptionally(new IllegalStateException("Kafka down"));
+
+        verify(webSocketErrorHandler, never()).handleChatError(anyString(), any(), anyString());
+        verify(hashOperations, never()).delete(anyString(), any());
+        verify(zSetOperations, never()).remove(anyString(), any());
+        assertThat(tasks).hasSize(1);
+        ResourceBundleMessageSource otherMessages = mock(ResourceBundleMessageSource.class);
+        Translator.setStaticMessageSource(otherMessages);
+        tasks.remove().run();
+
+        verify(hashOperations).delete("chat:recent:hash:recipient_sender", message.getId());
+        verify(zSetOperations).remove("chat:recent:zset:recipient_sender", message.getId());
+        verify(webSocketErrorHandler).handleChatError("sender", request, "Mocked Error Message");
     }
 
     @Test

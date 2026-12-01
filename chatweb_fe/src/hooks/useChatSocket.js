@@ -45,6 +45,8 @@ export function useChatSocket({ enabled, language, subscribeToWorld, onMessage, 
       heartbeatOutgoing: 10000,
       debug: () => {},
       beforeConnect: async () => {
+        if (disposed) return
+        setConnectionState('connecting')
         if (isRefreshingAuth && refreshPromiseRef) {
           try {
             await refreshPromiseRef
@@ -147,6 +149,9 @@ export function useChatSocket({ enabled, language, subscribeToWorld, onMessage, 
   return {
     connectionState,
     sendPrivateMessage: useCallback((message) => publish('/app/chat/sendPrivateMessage', message), [publish]),
+    sendEditMessage: useCallback((request) => publish('/app/chat/editMessage', request), [publish]),
+    sendRevokeMessage: useCallback((request) => publish('/app/chat/revokeMessage', request), [publish]),
+    sendReaction: useCallback((request) => publish('/app/chat/reactToMessage', request), [publish]),
     sendWorldMessage: useCallback((message) => publish('/app/chat/sendMessageSystem', message), [publish]),
     sendWorldChat: useCallback((message) => publish('/app/chat/sendWorldChat', message), [publish]),
   }

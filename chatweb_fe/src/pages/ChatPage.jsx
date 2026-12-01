@@ -181,6 +181,7 @@ function ChatPage() {
     setMessagesByUser: (updater) => messagesState.setMessagesByUser(updater),
     messagesByUserRef: { get current() { return messagesState.messagesByUser } },
     recordMessageEdit: (...args) => messagesState.recordMessageEdit(...args),
+    updateReplyMessageCache: (...args) => messagesState.updateReplyMessageCache(...args),
     removeRateLimitedMessage: (...args) => messagesState.removeRateLimitedMessage(...args),
     loadConversation: (...args) => messagesState.loadConversation(...args),
     scheduleConnectionSync, updatePeerPresence,
@@ -188,7 +189,7 @@ function ChatPage() {
   })
 
   const {
-    connectionState, sendPrivateMessage, sendWorldMessage, sendWorldChat, unreadCounts, unreadCountsRef,
+    connectionState, sendPrivateMessage, sendWorldMessage, sendWorldChat, editMessage, revokeMessage, reactToMessage, unreadCounts, unreadCountsRef,
     typingUsers, worldMessages, worldCursor, worldHasMore, worldNotifications,
     loadWorldHistory, sendTypingStatus, markAsRead,
   } = realtime
@@ -197,7 +198,7 @@ function ChatPage() {
 
   const messagesState = useConversationMessages({
     user: currentUser, selectedUser, activeSection, connectionState, blockedMessageIntervals,
-    sendPrivateMessage, sendTypingStatus, showToast, t,
+    sendPrivateMessage, sendTypingStatus, editMessage, revokeMessage, reactToMessage, showToast, t,
     selectedUserIsTyping,
   })
 

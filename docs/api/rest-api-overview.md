@@ -154,9 +154,13 @@ Provides self-service profile updates, credential management, language selection
 | `GET` | `/api/messages/system` | Cursor-paginated list of active system announcements (`?cursor=&size=20`). |
 | `GET` | `/api/messages/{id}` | Fetches detailed metadata for an individual message. Rate limit: 60 req/min. |
 | `POST` | `/api/messages/mark-as-read` | Atomic read receipt watermark upsert (`MarkReadRequest`). Updates MongoDB `$max`, evicts Redis cache, and dispatches real-time Kafka event. Rate limit: 30 req/min. |
-| `POST` | `/api/messages/reaction` | Adds or updates an emoji reaction on a message (`ReactionRequest`). Rate limit: 30 req/min. |
-| `PUT` | `/api/messages/edit` | Edits message text content (`EditMessageRequest`). Rate limit: 20 req/min. |
-| `DELETE` | `/api/messages/revoke` | Revokes a message (`RevokeMessageRequest`). Soft deletion in MongoDB. Rate limit: 20 req/min. |
+
+Message edits, revocations and reactions use WebSocket endpoints in
+[the STOMP specification](websocket-stomp-spec.md#34-edit-revoke-and-react-same-flow-as-new-chat-messages).
+Their HTTP mutation routes have been removed.
+The frontend sends these commands over STOMP and waits for the matching consumer update before
+completing the action. An unconfirmed result is reconciled through `GET /api/messages/{id}`;
+history, search, read receipts, and uploads retain their existing HTTP flows.
 
 #### Specific Request & Response Schemas:
 
@@ -168,38 +172,12 @@ Provides self-service profile updates, credential management, language selection
   ```
   *(Note: `conversationId` is resolved server-side from the authenticated user and sender).*
 
-- **Reaction Request (`ReactionRequest`)**:
-  ```json
-  {
-    "messageId": "65e52b121f938b29c8e1a456",
-    "recipient": "bob_smith",
-    "reactionType": "HEART"
-  }
-  ```
-  *Allowed `reactionType`*: `LIKE`, `HEART`, `LAUGH`, `SAD`, `ANGRY`. Passing `reactionType: null` **removes** the user's reaction from the message.
-
-- **Edit Message Request (`EditMessageRequest`)**:
-  ```json
-  {
-    "messageId": "65e52b121f938b29c8e1a456",
-    "recipient": "bob_smith",
-    "newContent": "Updated text message content"
-  }
-  ```
-
-- **Revoke Message Request (`RevokeMessageRequest`)**:
-  ```json
-  {
-    "messageId": "65e52b121f938b29c8e1a456",
-    "recipient": "bob_smith"
-  }
-  ```
 
 ---
 
 ### 2.6. Persistent In-App Notifications (`/api/notifications`)
 
-Manages stored user notifications (friend activity, message updates, and system alerts).
+Manages stored friendship notifications. Historical reaction notifications remain readable; new reactions are delivered only as chat updates and are not stored as notifications.
 
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
