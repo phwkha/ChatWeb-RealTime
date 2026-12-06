@@ -83,6 +83,7 @@ export default function AppRail({
   }
 
   const handleLogout = async () => {
+    setMenuOpen(false)
     await logout().catch(() => {})
     navigate('/login', { replace: true })
   }
@@ -109,6 +110,7 @@ export default function AppRail({
           <header><RailAvatar person={user} online={online} /><span><strong>{displayName(user)}</strong><small>@{user.username}</small></span></header>
           {SETTINGS_ITEMS.map(([tab, icon, label]) => <button key={tab} type="button" role="menuitem" onClick={() => selectSettings(tab)}><ChatIcon name={icon} size={16} /><span>{t(label)}</span></button>)}
           {isAdmin && <><i /><button type="button" role="menuitem" onClick={() => navigate('/admin')}><ChatIcon name="shield" size={16} /><span>{t('adminConsole')}</span></button></>}
+          <button className="account-menu__logout" type="button" role="menuitem" onClick={handleLogout}><ChatIcon name="logout" size={16} /><span>{t('logout')}</span></button>
         </div>}
         <button className={`account-avatar-button${activeSection === 'settings' ? ' is-active' : ''}`} type="button" aria-label={t('accountMenu')} aria-expanded={menuOpen} onClick={() => setMenuOpen((current) => !current)}><RailAvatar person={user} online={online} /></button>
       </div>

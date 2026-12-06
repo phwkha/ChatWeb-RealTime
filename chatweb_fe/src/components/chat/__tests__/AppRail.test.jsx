@@ -1,7 +1,7 @@
 import React from 'react'
 import { render, screen, fireEvent } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import AppRail from '../AppRail.jsx'
 import * as authContext from '../../../context/auth-context.js'
 import * as languageContext from '../../../context/language-context.js'
@@ -124,6 +124,26 @@ describe('AppRail Component', () => {
     // Click myReports
     fireEvent.click(reportsBtn.closest('button'))
     expect(onSelectSettings).toHaveBeenCalledWith('reports')
+  })
+
+  it('logs out from the account menu and navigates to login', async () => {
+    const logout = vi.fn().mockResolvedValue(undefined)
+    vi.mocked(authContext.useAuth).mockReturnValue({ user: mockUser, logout })
+
+    render(
+      <MemoryRouter initialEntries={['/chat']}>
+        <Routes>
+          <Route path="/chat" element={<AppRail />} />
+          <Route path="/login" element={<h1>Login</h1>} />
+        </Routes>
+      </MemoryRouter>
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'accountMenu' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'logout' }))
+
+    expect(logout).toHaveBeenCalledOnce()
+    expect(await screen.findByRole('heading', { name: 'Login' })).toBeInTheDocument()
   })
 })
 

@@ -46,6 +46,7 @@ function areMessagePropsEqual(prevProps, nextProps) {
     prevProps.showDetails === nextProps.showDetails &&
     prevProps.isReactionPickerOpen === nextProps.isReactionPickerOpen &&
     prevProps.isEditHistoryOpen === nextProps.isEditHistoryOpen &&
+    prevProps.editHistory === nextProps.editHistory &&
     prevProps.isEditing === nextProps.isEditing &&
     prevProps.editingContent === nextProps.editingContent &&
     prevProps.reactionSubmitting === nextProps.reactionSubmitting &&
@@ -102,6 +103,13 @@ export const MessageItem = React.memo(function MessageItem({
   const currentUserReaction = message.reactions?.[user?.username]
   const deleted = isMessageDeleted(message)
   const edited = isMessageEdited(message)
+  const historyId = React.useId()
+  const showEditHistory = isEditHistoryOpen && !deleted
+  const openHistoryDialog = React.useCallback((dialog) => {
+    if (!dialog) return
+    dialog.showModal()
+    return () => dialog.close()
+  }, [])
 
   React.useEffect(() => {
     if (message.replyToId && !quotedMessage && onFetchReplyMessage) {
@@ -109,7 +117,7 @@ export const MessageItem = React.memo(function MessageItem({
     }
   }, [message.replyToId, quotedMessage, onFetchReplyMessage])
 
-  return (
+  const row = (
     <div
       id={message.id ? `chat-message-${message.id}` : undefined}
       className={`message-row${isMine ? ' is-mine' : ''}${isGrouped ? ' is-grouped' : ''}${isSearchTarget ? ' is-search-target' : ''}${isHighlighted ? ' is-highlighted' : ''}`}
@@ -117,39 +125,12 @@ export const MessageItem = React.memo(function MessageItem({
     >
       {!isMine && !isGrouped && <Avatar person={selectedUser} size="tiny" />}
       <div className="message-content message-reaction-anchor">
-        {isEditHistoryOpen && (
-          <aside className="message-edit-history message-edit-history-anchor" aria-label={t('editHistoryTitle')}>
-            <header>
-              <strong>{t('editHistoryTitle')}</strong>
-              <button
-                type="button"
-                aria-label={t('cancel')}
-                onClick={() => onToggleEditHistory(null)}
-              >
-                <ChatIcon name="close" size={13} />
-              </button>
-            </header>
-            {editHistory.length > 0 ? (
-              <div>
-                {[...editHistory].reverse().map((entry, historyIndex) => (
-                  <article key={`${entry.editedAt}-${historyIndex}`}>
-                    <span>{t('previousVersion')}</span>
-                    <p>{entry.content}</p>
-                    <time>{formatDateTime(entry.editedAt, language)}</time>
-                  </article>
-                ))}
-              </div>
-            ) : (
-              <p className="message-edit-history__empty">{t('editHistoryUnavailable')}</p>
-            )}
-          </aside>
-        )}
-
         {(edited || editHistory.length > 0) && !deleted && (
           <button
             className="message-edited-label message-edit-history-anchor"
             type="button"
-            aria-expanded={isEditHistoryOpen}
+            aria-expanded={showEditHistory}
+            aria-controls={showEditHistory ? historyId : undefined}
             onClick={(event) => onToggleEditHistory(event, messageKey)}
           >
             {t('editedLabel')}
@@ -355,6 +336,51 @@ export const MessageItem = React.memo(function MessageItem({
         )}
       </div>
     </div>
+  )
+
+  return (
+    <>
+      {row}
+      {showEditHistory && (
+        <dialog
+          id={historyId}
+          ref={openHistoryDialog}
+          className="message-edit-history message-edit-history-anchor"
+          aria-labelledby={`${historyId}-title`}
+          onCancel={(event) => {
+            event.preventDefault()
+            onToggleEditHistory(null)
+          }}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) onToggleEditHistory(null)
+          }}
+        >
+          <header>
+            <strong id={`${historyId}-title`}>{t('editHistoryTitle')}</strong>
+            <button
+              type="button"
+              aria-label={t('cancel')}
+              onClick={() => onToggleEditHistory(null)}
+            >
+              <ChatIcon name="close" size={13} />
+            </button>
+          </header>
+          {editHistory.length > 0 ? (
+            <div>
+              {[...editHistory].reverse().map((entry, historyIndex) => (
+                <article key={`${entry.editedAt}-${historyIndex}`}>
+                  <span>{t('previousVersion')}</span>
+                  <p>{entry.content}</p>
+                  <time>{formatDateTime(entry.editedAt, language)}</time>
+                </article>
+              ))}
+            </div>
+          ) : (
+            <p className="message-edit-history__empty">{t('editHistoryUnavailable')}</p>
+          )}
+        </dialog>
+      )}
+    </>
   )
 }, areMessagePropsEqual)
 

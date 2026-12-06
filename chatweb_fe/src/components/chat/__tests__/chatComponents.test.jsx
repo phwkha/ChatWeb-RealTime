@@ -1,9 +1,11 @@
-import React from 'react'
-import { render, screen, fireEvent } from '@testing-library/react'
+import React, { useState } from 'react'
+import { render, screen, fireEvent, within } from '@testing-library/react'
 import { describe, it, expect, vi } from 'vitest'
 import ChatSidebar from '../ChatSidebar.jsx'
+import FriendsSection from '../FriendsSection.jsx'
 import ChatHeader from '../ChatHeader.jsx'
 import MessageItem from '../MessageItem.jsx'
+import MessageStream from '../MessageStream.jsx'
 import MessageComposer from '../MessageComposer.jsx'
 import ConfirmActionDialog from '../dialogs/ConfirmActionDialog.jsx'
 import RevokeMessageDialog from '../dialogs/RevokeMessageDialog.jsx'
@@ -78,6 +80,23 @@ describe('Extracted Chat Components', () => {
     expect(onBack).toHaveBeenCalled()
   })
 
+  it('hides online indicators in the request and blocked lists', () => {
+    render(
+      <FriendsSection
+        searchQuery=""
+        friendRequests={[{ username: 'incoming', online: true }]}
+        sentRequests={[{ username: 'outgoing', online: true }]}
+        blockedUsers={[{ username: 'blocked', online: true }]}
+        t={mockT}
+      />
+    )
+
+    for (const username of ['incoming', 'outgoing', 'blocked']) {
+      const row = screen.getByText(`@${username}`).closest('article')
+      expect(row.querySelector('.cw-avatar > i')).toBeNull()
+    }
+  })
+
   it('renders MessageItem with reactions and bubble content', () => {
     const message = {
       id: 'msg-1',
@@ -125,6 +144,41 @@ describe('Extracted Chat Components', () => {
 
     expect(screen.getByText('Hello world')).toBeInTheDocument()
     expect(screen.getAllByText('👍')[0]).toBeInTheDocument()
+  })
+
+  it('opens the first message’s edit history in a modal', () => {
+    const editedAt = '2026-12-06T07:00:00Z'
+    const message = { id: 'first-message', sender: 'bob', content: 'Edited text', edited: true, timestamp: editedAt }
+
+    function Conversation() {
+      const [editHistoryMessageId, setEditHistoryMessageId] = useState(null)
+      return (
+        <MessageStream
+          activeMessages={[message]}
+          user={{ username: 'bob' }}
+          selectedUser={{ username: 'alice' }}
+          language="en"
+          t={mockT}
+          editHistoryMessageId={editHistoryMessageId}
+          setEditHistoryMessageId={setEditHistoryMessageId}
+          messageEditHistory={{ 'bob:first-message': [{ content: 'Original text', editedAt }] }}
+          setReactionPickerMessageId={() => {}}
+        />
+      )
+    }
+
+    render(<Conversation />)
+    const toggle = screen.getByRole('button', { name: 'editedLabel' })
+    fireEvent.click(toggle)
+
+    const history = screen.getByRole('dialog', { name: 'editHistoryTitle' })
+    expect(toggle).toHaveAttribute('aria-controls', history.id)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(within(history).getByText('Original text')).toBeVisible()
+
+    fireEvent.click(within(history).getByRole('button', { name: 'cancel' }))
+    expect(history).not.toBeInTheDocument()
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
   })
 
   it('renders MessageComposer with input and submit', () => {
