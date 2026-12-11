@@ -17,10 +17,13 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.jdbc.core.ConnectionCallback;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.sql.PreparedStatement;
 import java.util.List;
 import java.util.Set;
 
@@ -31,6 +34,10 @@ import org.springframework.context.annotation.Profile;
 @RequiredArgsConstructor
 @Slf4j(topic = "DATABASE-SEEDER")
 public class DataSeeder implements CommandLineRunner {
+
+    private static final int SEEDER_LOCK_NAMESPACE = 0x43485742;
+    private static final int SEEDER_LOCK_ID = 1;
+    private static final String ACQUIRE_SEEDER_LOCK_SQL = "SELECT pg_advisory_xact_lock(?, ?)";
 
     private final UserRepository userRepository;
 
@@ -46,12 +53,19 @@ public class DataSeeder implements CommandLineRunner {
 
     private final org.springframework.data.mongodb.core.MongoTemplate mongoTemplate;
 
+    private final JdbcTemplate jdbcTemplate;
+
     @Value("${app.admin.default-password}")
     private String adminPassword;
 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void run(String... args) throws Exception {
+        acquireSeederLock();
+        seedDatabase();
+    }
+
+    private void seedDatabase() {
         log.info("Database seeding started...");
         // Admin permissions to match AdminUserController
         PermissionEntity pAdminViewUsers = createPermissionIfNotFound("ADMIN_VIEW_USERS", "Xem danh sách User");
@@ -141,6 +155,18 @@ public class DataSeeder implements CommandLineRunner {
             log.info("Cuckoo filter initialized with {} existing users", allUsers.size());
         }
 
+    }
+
+    private void acquireSeederLock() {
+        jdbcTemplate.execute((ConnectionCallback<Void>) connection -> {
+            try (PreparedStatement statement = connection.prepareStatement(ACQUIRE_SEEDER_LOCK_SQL)) {
+                statement.setInt(1, SEEDER_LOCK_NAMESPACE);
+                statement.setInt(2, SEEDER_LOCK_ID);
+                statement.execute();
+            }
+            return null;
+        });
+        log.info("Acquired PostgreSQL transaction advisory lock for database seeding");
     }
 
     private PermissionEntity createPermissionIfNotFound(String name, String desc) {
