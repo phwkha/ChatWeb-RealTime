@@ -4,6 +4,8 @@ import { Avatar, displayName } from './Avatar.jsx'
 import MessageItem from './MessageItem.jsx'
 import { messageEditHistoryKey } from './chatUtils.js'
 
+const EMPTY_EDIT_HISTORY = []
+
 export const MessageStream = React.memo(function MessageStream({
   messageStreamRef,
   onScroll,
@@ -91,8 +93,8 @@ export const MessageStream = React.memo(function MessageStream({
         const showActions = detailMessageId === messageKey
         const showDetails = showActions || index === activeMessages.length - 1
         const editHistory = message.id
-          ? (messageEditHistory[messageEditHistoryKey(user?.username, message.id)] || [])
-          : []
+          ? messageEditHistory[messageEditHistoryKey(user?.username, message.id)] || EMPTY_EDIT_HISTORY
+          : EMPTY_EDIT_HISTORY
         const replyKey = message.replyToId ? String(message.replyToId) : null
         const quotedMessage = replyKey
           ? (messagesById.get(replyKey) || replyMessageCache[replyKey] || null)
@@ -140,13 +142,10 @@ export const MessageStream = React.memo(function MessageStream({
               setReactionPickerMessageId(key)
               setDetailMessageId(key)
             }}
-            onToggleEditHistory={(event, key) => {
+            onToggleEditHistory={(event, key = null) => {
               if (event) {
                 event.stopPropagation()
                 setReactionPickerMessageId(null)
-                if (editHistoryMessageId !== key) {
-                  event.currentTarget.closest('.message-row')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-                }
               }
               setEditHistoryMessageId((current) => current === key ? null : key)
             }}

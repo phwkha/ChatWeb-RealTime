@@ -23,6 +23,11 @@ if (typeof window !== 'undefined') {
   window.scrollTo = () => {}
   window.Element.prototype.scrollTo = () => {}
   window.Element.prototype.scrollIntoView = () => {}
+
+  if (!window.HTMLDialogElement.prototype.showModal) {
+    window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
+    window.HTMLDialogElement.prototype.close = function () { this.open = false }
+  }
 }
 
 // Mock HTMLAudioElement play/pause

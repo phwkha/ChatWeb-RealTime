@@ -29,7 +29,7 @@ public interface FriendshipRepository extends JpaRepository<FriendshipEntity, Lo
     @Query(value = """
             SELECT new com.web.backend.controller.response.UserSummaryResponse(
                 f.requester.username, f.requester.firstName, f.requester.lastName,
-                f.requester.avatar, f.requester.isOnline, f.requester.userStatus
+                f.requester.avatar, false, f.requester.userStatus
             )
             FROM FriendshipEntity f
             WHERE f.addressee = :addressee AND f.status = :status
@@ -42,7 +42,7 @@ public interface FriendshipRepository extends JpaRepository<FriendshipEntity, Lo
     @Query(value = """
             SELECT new com.web.backend.controller.response.UserSummaryResponse(
                 f.addressee.username, f.addressee.firstName, f.addressee.lastName,
-                f.addressee.avatar, f.addressee.isOnline, f.addressee.userStatus
+                f.addressee.avatar, false, f.addressee.userStatus
             )
             FROM FriendshipEntity f
             WHERE f.requester = :requester AND f.status = :status

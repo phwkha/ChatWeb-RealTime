@@ -7,6 +7,7 @@ export const PersonResult = React.memo(function PersonResult({
   actionLabel,
   onAction,
   onSelect,
+  showStatus = true,
   disabled = false,
   secondaryActionLabel = '',
   onSecondaryAction,
@@ -14,7 +15,7 @@ export const PersonResult = React.memo(function PersonResult({
   return (
     <article className="person-result">
       <button className="person-result__identity" type="button" onClick={onSelect} disabled={!onSelect}>
-        <Avatar person={person} showStatus />
+        <Avatar person={person} showStatus={showStatus} />
         <span>
           <strong>{displayName(person)}</strong>
           <small>@{person.username}</small>

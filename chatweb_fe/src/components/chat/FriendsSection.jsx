@@ -76,6 +76,7 @@ export const FriendsSection = React.memo(function FriendsSection({
                 <PersonResult
                   key={person.username}
                   person={person}
+                  showStatus={false}
                   actionLabel={t('accept')}
                   onAction={() => onAcceptFriend(person)}
                   secondaryActionLabel={t('rejectRequest')}
@@ -93,6 +94,7 @@ export const FriendsSection = React.memo(function FriendsSection({
                 <PersonResult
                   key={person.username}
                   person={person}
+                  showStatus={false}
                   actionLabel={t('requested')}
                   disabled
                   secondaryActionLabel={t('cancelRequest')}
@@ -110,6 +112,7 @@ export const FriendsSection = React.memo(function FriendsSection({
                 <PersonResult
                   key={person.username}
                   person={person}
+                  showStatus={false}
                   actionLabel={t('unblockUser')}
                   onAction={() => onUnblockUser(person)}
                 />

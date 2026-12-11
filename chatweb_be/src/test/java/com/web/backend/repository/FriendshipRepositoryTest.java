@@ -1,12 +1,15 @@
 package com.web.backend.repository;
 
 import com.web.backend.common.FriendshipStatus;
+import com.web.backend.controller.response.UserSummaryResponse;
 import com.web.backend.model.postgres.FriendshipEntity;
 import com.web.backend.model.postgres.RoleEntity;
 import com.web.backend.model.postgres.UserEntity;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
 import org.springframework.boot.test.autoconfigure.orm.jpa.TestEntityManager;
@@ -42,6 +45,7 @@ class FriendshipRepositoryTest {
         user1.setEmail("user1@example.com");
         user1.setPassword("pwd");
         user1.setRole(role);
+        user1.setOnline(true);
         entityManager.persistAndFlush(user1);
 
         user2 = new UserEntity();
@@ -49,6 +53,7 @@ class FriendshipRepositoryTest {
         user2.setEmail("user2@example.com");
         user2.setPassword("pwd");
         user2.setRole(role);
+        user2.setOnline(true);
         entityManager.persistAndFlush(user2);
     }
 
@@ -76,37 +81,41 @@ class FriendshipRepositoryTest {
         friendship.setStatus(FriendshipStatus.ACCEPTED);
         entityManager.persistAndFlush(friendship);
 
-        Page<com.web.backend.controller.response.UserSummaryResponse> page =
+        Page<UserSummaryResponse> page =
                 friendshipRepository.findFriendsSummaryByUsername("user1", PageRequest.of(0, 10));
         assertThat(page.getTotalElements()).isEqualTo(1);
         assertThat(page.getContent().get(0).getUsername()).isEqualTo("user2");
+        assertThat(page.getContent().get(0).isOnline()).isTrue();
     }
 
-    @Test
-    void testFindAddresseeSummaryByRequesterAndStatus_Success() {
+    @ParameterizedTest
+    @EnumSource(value = FriendshipStatus.class, names = {"PENDING", "BLOCKED"})
+    void testFindAddresseeSummaryByRequesterAndStatus_HidesOnlineStatus(FriendshipStatus status) {
         FriendshipEntity friendship = new FriendshipEntity();
         friendship.setRequester(user1);
         friendship.setAddressee(user2);
-        friendship.setStatus(FriendshipStatus.BLOCKED);
+        friendship.setStatus(status);
         entityManager.persistAndFlush(friendship);
 
-        Page<com.web.backend.controller.response.UserSummaryResponse> page =
-                friendshipRepository.findAddresseeSummaryByRequesterAndStatus(user1, FriendshipStatus.BLOCKED, PageRequest.of(0, 10));
+        Page<UserSummaryResponse> page =
+                friendshipRepository.findAddresseeSummaryByRequesterAndStatus(user1, status, PageRequest.of(0, 10));
         assertThat(page.getTotalElements()).isEqualTo(1);
         assertThat(page.getContent().get(0).getUsername()).isEqualTo("user2");
+        assertThat(page.getContent().get(0).isOnline()).isFalse();
     }
 
     @Test
-    void testFindRequesterSummaryByAddresseeAndStatus_Success() {
+    void testFindRequesterSummaryByAddresseeAndStatus_HidesOnlineStatus() {
         FriendshipEntity friendship = new FriendshipEntity();
         friendship.setRequester(user1);
         friendship.setAddressee(user2);
         friendship.setStatus(FriendshipStatus.PENDING);
         entityManager.persistAndFlush(friendship);
 
-        Page<com.web.backend.controller.response.UserSummaryResponse> page =
+        Page<UserSummaryResponse> page =
                 friendshipRepository.findRequesterSummaryByAddresseeAndStatus(user2, FriendshipStatus.PENDING, PageRequest.of(0, 10));
         assertThat(page.getTotalElements()).isEqualTo(1);
         assertThat(page.getContent().get(0).getUsername()).isEqualTo("user1");
+        assertThat(page.getContent().get(0).isOnline()).isFalse();
     }
 }
