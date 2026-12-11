@@ -5,6 +5,7 @@ import com.web.backend.jwt.JwtAuthenticationEntryPoint;
 import com.web.backend.jwt.JwtAuthenticationFilter;
 import com.web.backend.oauth2.OAuth2AuthenticationSuccessHandler;
 import com.web.backend.oauth2.OAuth2AuthenticationFailureHandler;
+import com.web.backend.oauth2.RedisOAuth2AuthorizationRequestRepository;
 import com.web.backend.service.CustomOAuth2UserService;
 import com.web.backend.service.UserServiceDetail;
 
@@ -44,6 +45,8 @@ public class SecurityConfig {
 
         private final OAuth2AuthenticationFailureHandler oauth2AuthenticationFailureHandler;
 
+        private final RedisOAuth2AuthorizationRequestRepository authorizationRequestRepository;
+
         private final CustomOAuth2UserService customOAuth2UserService;
 
         private final JwtAuthenticationFilter jwtAuthenticationFilter;
@@ -80,6 +83,8 @@ public class SecurityConfig {
                                 .authenticationProvider(authenticationProvider())
                                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
                                 .oauth2Login(oauth2 -> oauth2
+                                                .authorizationEndpoint(endpoint -> endpoint
+                                                                .authorizationRequestRepository(authorizationRequestRepository))
                                                 .userInfoEndpoint(userInfo -> userInfo
                                                                 .userService(customOAuth2UserService))
                                                 .successHandler(oAuth2AuthenticationSuccessHandler)

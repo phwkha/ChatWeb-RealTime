@@ -19,6 +19,7 @@ import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.index.IndexInfo;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.ZSetOperations;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -66,6 +67,9 @@ class DataSeederTest {
     private MongoTemplate mongoTemplate;
 
     @Mock
+    private JdbcTemplate jdbcTemplate;
+
+    @Mock
     private IndexOperations indexOperations;
 
     private DataSeeder dataSeeder;
@@ -79,7 +83,8 @@ class DataSeederTest {
                 passwordEncoder,
                 cuckooFilterService,
                 redisTemplate,
-                mongoTemplate);
+                mongoTemplate,
+                jdbcTemplate);
         ReflectionTestUtils.setField(dataSeeder, "adminPassword", "admin123");
     }
 
